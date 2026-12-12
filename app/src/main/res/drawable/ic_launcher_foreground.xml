@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 外轨道环 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M24,62 C24,42 40,28 60,28 C74,28 84,36 84,48 C84,64 68,78 48,78 C34,78 24,72 24,62 Z"
+        android:strokeWidth="4.5"
+        android:strokeColor="#38BDF8" />
+    <!-- 中心反重力核心 A 型星芒 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,28 L69,72 L60,72 L56.8,62 L51.2,62 L48,72 L39,72 Z M54,43 L52.2,54.5 L55.8,54.5 Z" />
+    <!-- 轨道卫星节点 -->
+    <path
+        android:fillColor="#60A5FA"
+        android:pathData="M78,34m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0" />
+</vector>

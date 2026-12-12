@@ -1,0 +1,640 @@
+package com.antigravity.remote
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.EditText
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.antigravity.remote.databinding.ActivityMainBinding
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoRuntimeSettings
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSession.PromptDelegate
+import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.StorageController
+import kotlin.math.abs
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityMainBinding
+    private lateinit var prefs: AppPrefs
+    private lateinit var geckoSession: GeckoSession
+    private lateinit var translatorBridge: TranslatorBridge
+
+    private var currentUrl: String = AppPrefs.DEFAULT_URL
+    private var canGoBack: Boolean = false
+    private var lastBackPressTime: Long = 0L
+
+    // 待回调的网页文件上传请求
+    private var pendingFilePrompt: PromptDelegate.FilePrompt? = null
+    private var pendingFileResult: GeckoResult<PromptDelegate.PromptResponse>? = null
+
+    private val fileChooserLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val prompt = pendingFilePrompt
+            val geckoResult = pendingFileResult
+            pendingFilePrompt = null
+            pendingFileResult = null
+
+            if (prompt == null || geckoResult == null) return@registerForActivityResult
+
+            if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+                val data = result.data!!
+                val uris = mutableListOf<Uri>()
+                val clipData = data.clipData
+                if (clipData != null && clipData.itemCount > 0) {
+                    for (i in 0 until clipData.itemCount) {
+                        clipData.getItemAt(i)?.uri?.let { uris.add(it) }
+                    }
+                } else {
+                    data.data?.let { uris.add(it) }
+                }
+
+                if (uris.isEmpty()) {
+                    geckoResult.complete(prompt.dismiss())
+                } else if (uris.size == 1) {
+                    geckoResult.complete(prompt.confirm(this, uris[0]))
+                } else {
+                    geckoResult.complete(prompt.confirm(this, uris.toTypedArray()))
+                }
+            } else {
+                geckoResult.complete(prompt.dismiss())
+            }
+        }
+
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted && prefs.keepAliveEnabled) {
+                RemoteKeepAliveService.start(this)
+            } else if (!granted) {
+                Toast.makeText(
+                    this,
+                    "未授予通知权限，状态栏常驻通知将暂不显示",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        prefs = AppPrefs(this)
+        setupEdgeToEdge()
+        applyScreenOnFlag(prefs.keepScreenOn)
+        setupFloatingButton()
+        setupBackNavigation()
+
+        val runtime = getOrCreateRuntime()
+        translatorBridge = TranslatorBridge(prefs.zhCnEnabled)
+        setupGeckoSession(runtime)
+
+        val initialUrl = extractTargetUrl(intent) ?: prefs.lastUrl.ifBlank { AppPrefs.DEFAULT_URL }
+        currentUrl = initialUrl
+
+        // 先确保内置汉化扩展注册完成，再加载网页，保证首屏 100% 注入生效
+        translatorBridge.install(runtime) {
+            runOnUiThread {
+                geckoSession.loadUri(initialUrl)
+            }
+        }
+
+        if (prefs.keepAliveEnabled) {
+            ensureNotificationAndStartService()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        when (intent.action) {
+            ACTION_REFRESH_FROM_NOTIFICATION -> {
+                geckoSession.reload()
+                Toast.makeText(this, "正在刷新远程连接...", Toast.LENGTH_SHORT).show()
+            }
+            ACTION_OPEN_FROM_NOTIFICATION -> {
+                if (prefs.fabHidden) {
+                    openControlSheet()
+                }
+            }
+            else -> {
+                val deepUrl = extractTargetUrl(intent)
+                if (!deepUrl.isNullOrBlank()) {
+                    currentUrl = deepUrl
+                    geckoSession.loadUri(deepUrl)
+                }
+            }
+        }
+    }
+
+    private fun extractTargetUrl(intent: Intent?): String? {
+        if (intent?.action == Intent.ACTION_VIEW) {
+            val data = intent.dataString
+            if (!data.isNullOrBlank() && (data.startsWith("https://") || data.startsWith("http://"))) {
+                return data
+            }
+        }
+        return null
+    }
+
+    private fun setupEdgeToEdge() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+
+        ViewCompat.setOnApplyWindowInsetsListener(binding.rootContainer) { view, insets ->
+            val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val bottomInset = maxOf(sysBars.bottom, ime.bottom)
+            view.setPadding(sysBars.left, sysBars.top, sysBars.right, bottomInset)
+            insets
+        }
+    }
+
+    private fun getOrCreateRuntime(): GeckoRuntime {
+        sharedRuntime?.let { return it }
+        val settings = GeckoRuntimeSettings.Builder()
+            .preferredColorScheme(GeckoRuntimeSettings.COLOR_SCHEME_DARK)
+            .locales(arrayOf("zh-CN", "zh", "en-US"))
+            .javaScriptEnabled(true)
+            .automaticFontSizeAdjustment(true)
+            .consoleOutput(false)
+            .build()
+        return GeckoRuntime.create(applicationContext, settings).also {
+            sharedRuntime = it
+        }
+    }
+
+    private fun setupGeckoSession(runtime: GeckoRuntime) {
+        val sessionSettings = GeckoSessionSettings.Builder()
+            .usePrivateMode(false)
+            .userAgentMode(
+                if (prefs.desktopMode) {
+                    GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                } else {
+                    GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+                }
+            )
+            .viewportMode(
+                if (prefs.desktopMode) {
+                    GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+                } else {
+                    GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+                }
+            )
+            .build()
+
+        geckoSession = GeckoSession(sessionSettings)
+
+        geckoSession.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onLocationChange(
+                session: GeckoSession,
+                url: String?,
+                perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
+                hasUserGesture: Boolean
+            ) {
+                if (!url.isNullOrBlank() && url.startsWith("http")) {
+                    currentUrl = url
+                    if (url.contains("antigravity.google")) {
+                        prefs.lastUrl = url
+                    }
+                }
+            }
+
+            override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
+                this@MainActivity.canGoBack = canGoBack
+            }
+
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest
+            ): GeckoResult<AllowOrDeny> {
+                return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+            }
+
+            override fun onNewSession(
+                session: GeckoSession,
+                uri: String
+            ): GeckoResult<GeckoSession> {
+                if (uri.isNotBlank()) {
+                    session.loadUri(uri)
+                }
+                return GeckoResult.fromValue(null)
+            }
+        }
+
+        geckoSession.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onProgressChange(session: GeckoSession, progress: Int) {
+                runOnUiThread {
+                    if (progress in 1..99) {
+                        binding.progressBar.visibility = View.VISIBLE
+                        binding.progressBar.progress = progress
+                    } else {
+                        binding.progressBar.visibility = View.GONE
+                    }
+                }
+            }
+
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                runOnUiThread {
+                    binding.progressBar.visibility = View.GONE
+                }
+            }
+        }
+
+        geckoSession.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onTitleChange(session: GeckoSession, title: String?) {
+                val cleanTitle = title?.trim()
+                if (!cleanTitle.isNullOrEmpty()) {
+                    RemoteKeepAliveService.updateStatus(
+                        this@MainActivity,
+                        "当前页面：$cleanTitle"
+                    )
+                }
+            }
+        }
+
+        geckoSession.permissionDelegate = object : GeckoSession.PermissionDelegate {
+            override fun onContentPermissionRequest(
+                session: GeckoSession,
+                perm: GeckoSession.PermissionDelegate.ContentPermission
+            ): GeckoResult<Int> {
+                return GeckoResult.fromValue(
+                    GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                )
+            }
+        }
+
+        // 完整实现 PromptDelegate：支持手机文件/图片上传 + 原生提示/确认/输入/下拉选择弹窗
+        geckoSession.promptDelegate = object : PromptDelegate {
+            override fun onFilePrompt(
+                session: GeckoSession,
+                prompt: PromptDelegate.FilePrompt
+            ): GeckoResult<PromptDelegate.PromptResponse> {
+                // 若存在未完成的前置请求先安全取消
+                pendingFilePrompt?.let { oldPrompt ->
+                    pendingFileResult?.complete(oldPrompt.dismiss())
+                }
+
+                val result = GeckoResult<PromptDelegate.PromptResponse>()
+                pendingFilePrompt = prompt
+                pendingFileResult = result
+
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    if (prompt.type == PromptDelegate.FilePrompt.Type.MULTIPLE) {
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+
+                    val mimes = prompt.mimeTypes
+                        ?.map { it.trim() }
+                        ?.filter { it.isNotEmpty() && it.contains("/") }
+                        ?.distinct()
+                        ?: emptyList()
+
+                    when {
+                        mimes.isEmpty() || mimes.contains("*/*") -> {
+                            type = "*/*"
+                        }
+                        mimes.size == 1 -> {
+                            type = mimes[0]
+                        }
+                        else -> {
+                            type = "*/*"
+                            putExtra(Intent.EXTRA_MIME_TYPES, mimes.toTypedArray())
+                        }
+                    }
+                }
+
+                try {
+                    fileChooserLauncher.launch(Intent.createChooser(intent, "选择要上传的文件或图片"))
+                } catch (e: Exception) {
+                    pendingFilePrompt = null
+                    pendingFileResult = null
+                    Toast.makeText(this@MainActivity, "无法打开系统文件选择器", Toast.LENGTH_SHORT).show()
+                    result.complete(prompt.dismiss())
+                }
+                return result
+            }
+
+            override fun onAlertPrompt(
+                session: GeckoSession,
+                prompt: PromptDelegate.AlertPrompt
+            ): GeckoResult<PromptDelegate.PromptResponse> {
+                val result = GeckoResult<PromptDelegate.PromptResponse>()
+                runOnUiThread {
+                    MaterialAlertDialogBuilder(this@MainActivity)
+                        .setTitle(prompt.title ?: "提示")
+                        .setMessage(prompt.message ?: "")
+                        .setPositiveButton("确定") { _, _ -> result.complete(prompt.dismiss()) }
+                        .setOnCancelListener { result.complete(prompt.dismiss()) }
+                        .show()
+                }
+                return result
+            }
+
+            override fun onButtonPrompt(
+                session: GeckoSession,
+                prompt: PromptDelegate.ButtonPrompt
+            ): GeckoResult<PromptDelegate.PromptResponse> {
+                val result = GeckoResult<PromptDelegate.PromptResponse>()
+                runOnUiThread {
+                    MaterialAlertDialogBuilder(this@MainActivity)
+                        .setTitle(prompt.title ?: "确认操作")
+                        .setMessage(prompt.message ?: "")
+                        .setPositiveButton("确定") { _, _ ->
+                            result.complete(prompt.confirm(PromptDelegate.ButtonPrompt.Type.POSITIVE))
+                        }
+                        .setNegativeButton("取消") { _, _ ->
+                            result.complete(prompt.confirm(PromptDelegate.ButtonPrompt.Type.NEGATIVE))
+                        }
+                        .setOnCancelListener { result.complete(prompt.dismiss()) }
+                        .show()
+                }
+                return result
+            }
+
+            override fun onTextPrompt(
+                session: GeckoSession,
+                prompt: PromptDelegate.TextPrompt
+            ): GeckoResult<PromptDelegate.PromptResponse> {
+                val result = GeckoResult<PromptDelegate.PromptResponse>()
+                runOnUiThread {
+                    val input = EditText(this@MainActivity).apply {
+                        setText(prompt.defaultValue ?: "")
+                        setSelection(text.length)
+                        setPadding(48, 32, 48, 24)
+                    }
+                    MaterialAlertDialogBuilder(this@MainActivity)
+                        .setTitle(prompt.title ?: "请输入")
+                        .setMessage(prompt.message ?: "")
+                        .setView(input)
+                        .setPositiveButton("确定") { _, _ ->
+                            result.complete(prompt.confirm(input.text.toString()))
+                        }
+                        .setNegativeButton("取消") { _, _ ->
+                            result.complete(prompt.dismiss())
+                        }
+                        .setOnCancelListener { result.complete(prompt.dismiss()) }
+                        .show()
+                }
+                return result
+            }
+
+            override fun onChoicePrompt(
+                session: GeckoSession,
+                prompt: PromptDelegate.ChoicePrompt
+            ): GeckoResult<PromptDelegate.PromptResponse> {
+                val result = GeckoResult<PromptDelegate.PromptResponse>()
+                val choices = prompt.choices
+                val labels = choices.map { it.label ?: "" }.toTypedArray()
+                runOnUiThread {
+                    MaterialAlertDialogBuilder(this@MainActivity)
+                        .setTitle(prompt.title ?: "请选择")
+                        .setItems(labels) { _, which ->
+                            result.complete(prompt.confirm(choices[which]))
+                        }
+                        .setNegativeButton("取消") { _, _ -> result.complete(prompt.dismiss()) }
+                        .setOnCancelListener { result.complete(prompt.dismiss()) }
+                        .show()
+                }
+                return result
+            }
+        }
+
+        geckoSession.open(runtime)
+        binding.geckoView.setSession(geckoSession)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupFloatingButton() {
+        val fab = binding.fabMenu
+        fab.visibility = if (prefs.fabHidden) View.GONE else View.VISIBLE
+
+        var downRawX = 0f
+        var downRawY = 0f
+        var dX = 0f
+        var dY = 0f
+        var isDragging = false
+
+        fab.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    dX = v.x - event.rawX
+                    dY = v.y - event.rawY
+                    isDragging = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val movedX = abs(event.rawX - downRawX)
+                    val movedY = abs(event.rawY - downRawY)
+                    if (movedX > 12f || movedY > 12f) {
+                        isDragging = true
+                        val parent = binding.rootContainer
+                        val newX = (event.rawX + dX).coerceIn(
+                            0f,
+                            (parent.width - v.width).toFloat().coerceAtLeast(0f)
+                        )
+                        val newY = (event.rawY + dY).coerceIn(
+                            0f,
+                            (parent.height - v.height).toFloat().coerceAtLeast(0f)
+                        )
+                        v.x = newX
+                        v.y = newY
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!isDragging) {
+                        openControlSheet()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun setupBackNavigation() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (canGoBack) {
+                    geckoSession.goBack()
+                    return
+                }
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressTime < 2000L) {
+                    finish()
+                } else {
+                    lastBackPressTime = now
+                    Toast.makeText(
+                        this@MainActivity,
+                        getString(R.string.exit_confirm_toast),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        })
+    }
+
+    private fun openControlSheet() {
+        ControlSheetDialog(
+            context = this,
+            currentUrl = currentUrl,
+            prefs = prefs,
+            callbacks = object : ControlSheetDialog.Callbacks {
+                override fun onBack() {
+                    if (canGoBack) {
+                        geckoSession.goBack()
+                    } else {
+                        Toast.makeText(this@MainActivity, "已在第一页", Toast.LENGTH_SHORT).show()
+                    }
+                }
+
+                override fun onRefresh() {
+                    geckoSession.reload()
+                }
+
+                override fun onGoHome() {
+                    currentUrl = AppPrefs.DEFAULT_URL
+                    prefs.lastUrl = AppPrefs.DEFAULT_URL
+                    geckoSession.loadUri(AppPrefs.DEFAULT_URL)
+                }
+
+                override fun onLoadCustomUrl(url: String) {
+                    currentUrl = url
+                    geckoSession.loadUri(url)
+                }
+
+                override fun onZhCnToggled(enabled: Boolean) {
+                    translatorBridge.setEnabled(enabled)
+                    Toast.makeText(
+                        this@MainActivity,
+                        if (enabled) "已开启网页实时汉化" else "已切换回英文原版界面",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+
+                override fun onKeepAliveToggled(enabled: Boolean) {
+                    if (enabled) {
+                        ensureNotificationAndStartService()
+                    } else {
+                        RemoteKeepAliveService.stop(this@MainActivity)
+                        Toast.makeText(this@MainActivity, "已关闭状态栏常驻通知", Toast.LENGTH_SHORT).show()
+                    }
+                }
+
+                override fun onDesktopModeToggled(enabled: Boolean) {
+                    geckoSession.settings.userAgentMode = if (enabled) {
+                        GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                    } else {
+                        GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+                    }
+                    geckoSession.settings.viewportMode = if (enabled) {
+                        GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+                    } else {
+                        GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+                    }
+                    geckoSession.reload()
+                    Toast.makeText(
+                        this@MainActivity,
+                        if (enabled) "已切换为桌面端宽屏视图" else "已切换为移动端自适应视图",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+
+                override fun onKeepScreenOnToggled(enabled: Boolean) {
+                    applyScreenOnFlag(enabled)
+                }
+
+                override fun onToggleFabVisibility() {
+                    val nextHidden = !prefs.fabHidden
+                    prefs.fabHidden = nextHidden
+                    binding.fabMenu.visibility = if (nextHidden) View.GONE else View.VISIBLE
+                    Toast.makeText(
+                        this@MainActivity,
+                        if (nextHidden) "悬浮球已隐藏，可从通知栏再次打开控制台" else "悬浮球已恢复显示",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+
+                override fun onClearDataAndRelogin() {
+                    val runtime = getOrCreateRuntime()
+                    runtime.storageController.clearData(StorageController.ClearFlags.ALL)
+                        .accept {
+                            runOnUiThread {
+                                currentUrl = AppPrefs.DEFAULT_URL
+                                prefs.lastUrl = AppPrefs.DEFAULT_URL
+                                geckoSession.loadUri(AppPrefs.DEFAULT_URL)
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "已清除缓存与登录态，正在重新打开首页",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                }
+            }
+        ).show()
+    }
+
+    private fun ensureNotificationAndStartService() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
+        }
+        RemoteKeepAliveService.start(this)
+    }
+
+    private fun applyScreenOnFlag(enabled: Boolean) {
+        if (enabled) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        binding.geckoView.releaseSession()
+        geckoSession.close()
+    }
+
+    companion object {
+        const val ACTION_OPEN_FROM_NOTIFICATION = "com.antigravity.remote.action.OPEN_FROM_NOTIF"
+        const val ACTION_REFRESH_FROM_NOTIFICATION = "com.antigravity.remote.action.REFRESH_FROM_NOTIF"
+
+        @Volatile
+        private var sharedRuntime: GeckoRuntime? = null
+    }
+}

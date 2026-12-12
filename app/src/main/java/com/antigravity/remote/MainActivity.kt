@@ -8,11 +8,16 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.webkit.MimeTypeMap
 import android.widget.EditText
 import android.widget.Toast
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.Executors
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -47,6 +52,7 @@ class MainActivity : AppCompatActivity() {
     // 待回调的网页文件上传请求
     private var pendingFilePrompt: PromptDelegate.FilePrompt? = null
     private var pendingFileResult: GeckoResult<PromptDelegate.PromptResponse>? = null
+    private val fileIoExecutor = Executors.newSingleThreadExecutor()
 
     private val fileChooserLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -59,27 +65,90 @@ class MainActivity : AppCompatActivity() {
 
             if (result.resultCode == Activity.RESULT_OK && result.data != null) {
                 val data = result.data!!
-                val uris = mutableListOf<Uri>()
+                val sourceUris = mutableListOf<Uri>()
                 val clipData = data.clipData
                 if (clipData != null && clipData.itemCount > 0) {
                     for (i in 0 until clipData.itemCount) {
-                        clipData.getItemAt(i)?.uri?.let { uris.add(it) }
+                        clipData.getItemAt(i)?.uri?.let { sourceUris.add(it) }
                     }
                 } else {
-                    data.data?.let { uris.add(it) }
+                    data.data?.let { sourceUris.add(it) }
                 }
 
-                if (uris.isEmpty()) {
+                if (sourceUris.isEmpty()) {
                     geckoResult.complete(prompt.dismiss())
-                } else if (uris.size == 1) {
-                    geckoResult.complete(prompt.confirm(this, uris[0]))
-                } else {
-                    geckoResult.complete(prompt.confirm(this, uris.toTypedArray()))
+                    return@registerForActivityResult
+                }
+
+                // 将 SAF content:// URI 拷贝为本地私有缓存 file:// URI，彻底解决 GeckoView 子进程无法读取 content:// 的问题
+                fileIoExecutor.execute {
+                    val localFileUris = copyUrisToUploadCache(sourceUris)
+                    runOnUiThread {
+                        if (localFileUris.isEmpty()) {
+                            Toast.makeText(this, "读取所选文件失败，请重试", Toast.LENGTH_SHORT).show()
+                            geckoResult.complete(prompt.dismiss())
+                        } else if (localFileUris.size == 1) {
+                            geckoResult.complete(prompt.confirm(this, localFileUris[0]))
+                        } else {
+                            geckoResult.complete(prompt.confirm(this, localFileUris.toTypedArray()))
+                        }
+                    }
                 }
             } else {
                 geckoResult.complete(prompt.dismiss())
             }
         }
+
+    private fun copyUrisToUploadCache(sourceUris: List<Uri>): List<Uri> {
+        val uploadDir = File(cacheDir, "gecko_uploads").apply { mkdirs() }
+        // 清理 24 小时前的历史上传缓存
+        val expireBefore = System.currentTimeMillis() - 24L * 60 * 60 * 1000
+        uploadDir.listFiles()?.forEach { old ->
+            if (old.lastModified() < expireBefore) {
+                old.delete()
+            }
+        }
+
+        val resultUris = mutableListOf<Uri>()
+        for ((idx, uri) in sourceUris.withIndex()) {
+            try {
+                val displayName = resolveDisplayName(uri, idx)
+                val safeName = displayName.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                val targetFile = File(uploadDir, "${System.currentTimeMillis()}_${idx}_$safeName")
+                contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(targetFile).use { output ->
+                        input.copyTo(output, bufferSize = 32 * 1024)
+                    }
+                } ?: continue
+
+                if (targetFile.exists() && targetFile.length() > 0L) {
+                    resultUris.add(Uri.fromFile(targetFile))
+                }
+            } catch (_: Exception) {
+                // 单个文件异常时继续尝试其余文件
+            }
+        }
+        return resultUris
+    }
+
+    private fun resolveDisplayName(uri: Uri, index: Int): String {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val colIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (colIdx >= 0) {
+                    val name = cursor.getString(colIdx)
+                    if (!name.isNullOrBlank()) return name
+                }
+            }
+        }
+        val mime = contentResolver.getType(uri)
+        val ext = if (!mime.isNullOrBlank()) {
+            MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+        } else {
+            null
+        }
+        return if (!ext.isNullOrBlank()) "upload_$index.$ext" else "upload_$index.bin"
+    }
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -409,7 +478,7 @@ class MainActivity : AppCompatActivity() {
             ): GeckoResult<PromptDelegate.PromptResponse> {
                 val result = GeckoResult<PromptDelegate.PromptResponse>()
                 val choices = prompt.choices
-                val labels = choices.map { it.label ?: "" }.toTypedArray()
+                val labels = choices.map { it.label }.toTypedArray()
                 runOnUiThread {
                     MaterialAlertDialogBuilder(this@MainActivity)
                         .setTitle(prompt.title ?: "请选择")
@@ -626,6 +695,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        fileIoExecutor.shutdownNow()
         binding.geckoView.releaseSession()
         geckoSession.close()
     }

@@ -247,6 +247,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         isAppInForeground = true
+        TaskAlertNotifier.clearAll(this)
         applyActiveTheme(pushToWeb = ::translatorBridge.isInitialized)
         if (::geckoSession.isInitialized) {
             if (!geckoSession.isOpen || sessionNeedsRecovery) {

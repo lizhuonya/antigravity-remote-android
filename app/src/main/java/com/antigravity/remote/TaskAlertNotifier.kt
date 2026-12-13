@@ -21,7 +21,12 @@ object TaskAlertNotifier {
     private const val CHANNEL_ID = "antigravity_task_alerts_v1"
     private const val CHANNEL_NAME = "会话完成与审批提醒"
     private const val CHANNEL_DESC = "当远程代理任务完成或需要审批时，在后台发出提示音与震动通知"
-    private const val DEDUP_WINDOW_MS = 10_000L
+    private const val DEDUP_WINDOW_MS = 15_000L
+
+    private const val NOTIF_ID_TEST = 20001
+    private const val NOTIF_ID_COMPLETED = 20101
+    private const val NOTIF_ID_APPROVAL = 20102
+    private const val NOTIF_ID_WEB = 20103
 
     @Volatile
     private var lastEventKey: String = ""
@@ -109,11 +114,26 @@ object TaskAlertNotifier {
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .build()
 
-        val notifId = if (forceInForeground) 20001 else (20100 + (System.currentTimeMillis() % 900).toInt())
+        val notifId = when {
+            forceInForeground -> NOTIF_ID_TEST
+            dedupKey.contains("APPROVAL", ignoreCase = true) -> NOTIF_ID_APPROVAL
+            dedupKey == "web_notif" -> NOTIF_ID_WEB
+            else -> NOTIF_ID_COMPLETED
+        }
         try {
             NotificationManagerCompat.from(context).notify(notifId, notification)
         } catch (_: SecurityException) {
             // 权限缺失时安全忽略
         }
+    }
+
+    /**
+     * 回到 App 前台时自动清理已读提醒，保持状态栏整洁
+     */
+    fun clearAll(context: Context) {
+        val mgr = NotificationManagerCompat.from(context)
+        mgr.cancel(NOTIF_ID_COMPLETED)
+        mgr.cancel(NOTIF_ID_APPROVAL)
+        mgr.cancel(NOTIF_ID_WEB)
     }
 }

@@ -4,12 +4,13 @@ let hotDictVersion = "";
 let hotDictData = null;
 let currentTheme = null;
 
-// 在扩展独立后台上下文中维护完成防抖计时器，不受网页切后台定时器节流影响
+// 严格状态机：仅在真实运行态结束后稳定空闲时触发 1 次完成通知，绝不因文字变动误报
 let completionTimer = null;
 let lastActivityTitle = "反重力远程控制";
 let lastActivitySnippet = "";
-let hasActiveGeneration = false;
-let lastNotifyTime = 0;
+let isAgentWorking = false;
+let lastCompletedNotifyAt = 0;
+let lastApprovalNotifyAt = 0;
 
 function broadcastMessage(payload) {
   browser.tabs.query({}).then((tabs) => {
@@ -52,18 +53,22 @@ function postNative(payload) {
   } catch (_) {}
 }
 
-function scheduleCompletionCheck(delayMs) {
+function cancelCompletionTimer() {
   if (completionTimer) {
     clearTimeout(completionTimer);
     completionTimer = null;
   }
+}
+
+function scheduleCompletionConfirm(delayMs) {
+  cancelCompletionTimer();
   completionTimer = setTimeout(() => {
     completionTimer = null;
-    if (!hasActiveGeneration) return;
-    hasActiveGeneration = false;
+    if (!isAgentWorking) return;
+    isAgentWorking = false;
     const now = Date.now();
-    if (now - lastNotifyTime < 6000) return;
-    lastNotifyTime = now;
+    if (now - lastCompletedNotifyAt < 12000) return;
+    lastCompletedNotifyAt = now;
 
     const body = lastActivitySnippet
       ? lastActivitySnippet
@@ -158,23 +163,39 @@ browser.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     });
     return true;
   }
-  if (msg.type === "AGENT_ACTIVITY") {
-    hasActiveGeneration = true;
-    if (msg.title) lastActivityTitle = msg.title;
-    if (msg.snippet) lastActivitySnippet = msg.snippet;
-    const delay = msg.stillWorking ? 6500 : 3500;
-    scheduleCompletionCheck(delay);
+  if (msg.type === "AGENT_RESET" || msg.type === "AGENT_CANCELLED") {
+    cancelCompletionTimer();
+    isAgentWorking = false;
     return false;
   }
-  if (msg.type === "AGENT_STOPPED") {
-    if (hasActiveGeneration) {
+  if (msg.type === "AGENT_WORKING") {
+    cancelCompletionTimer();
+    isAgentWorking = true;
+    if (msg.title) lastActivityTitle = msg.title;
+    return false;
+  }
+  if (msg.type === "AGENT_IDLE_CANDIDATE") {
+    if (isAgentWorking) {
       if (msg.title) lastActivityTitle = msg.title;
       if (msg.snippet) lastActivitySnippet = msg.snippet;
-      scheduleCompletionCheck(2000);
+      // 稳定空闲 2.5 秒确认（过滤多轮工具调用之间停止按钮偶发闪烁）
+      scheduleCompletionConfirm(msg.sendReady ? 2200 : 2800);
     }
     return false;
   }
-  if ((msg.type === "STATS" || msg.type === "TASK_EVENT") && nativePort) {
+  if (msg.type === "TASK_EVENT" && nativePort) {
+    if (msg.event === "APPROVAL") {
+      // 等待审批时取消完成确认计时器，避免同时弹出两条通知
+      cancelCompletionTimer();
+      isAgentWorking = false;
+      const now = Date.now();
+      if (now - lastApprovalNotifyAt < 15000) return false;
+      lastApprovalNotifyAt = now;
+    }
+    postNative(msg);
+    return false;
+  }
+  if (msg.type === "STATS" && nativePort) {
     postNative(msg);
   }
   return false;

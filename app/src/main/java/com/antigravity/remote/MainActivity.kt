@@ -722,6 +722,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 override fun onFontScaleChanged(fontScaleMode: String) {
+                    applyFontScale(fontScaleMode)
                     if (::translatorBridge.isInitialized) {
                         translatorBridge.pushCurrentTheme()
                     }
@@ -872,10 +873,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun applyFontScale(mode: String = prefs.fontScaleMode) {
+        val runtime = sharedRuntime ?: return
+        val factor = when (mode) {
+            AppThemeManager.FONT_COMPACT -> 0.84f
+            AppThemeManager.FONT_COMFORTABLE -> 1.18f
+            else -> 1.0f
+        }
+        try {
+            runtime.settings.automaticFontSizeAdjustment = false
+            runtime.settings.fontSizeFactor = factor
+        } catch (_: Exception) {}
+    }
+
     private fun applyActiveTheme(pushToWeb: Boolean) {
         val palette = AppThemeManager.resolve(this, prefs.themeId)
         AppThemeManager.applyToWindow(this, palette)
         binding.rootContainer.setBackgroundColor(palette.windowBg)
+        applyFontScale(prefs.fontScaleMode)
         if (pushToWeb && ::translatorBridge.isInitialized) {
             translatorBridge.pushCurrentTheme()
         }

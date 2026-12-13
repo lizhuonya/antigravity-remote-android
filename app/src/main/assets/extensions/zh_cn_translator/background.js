@@ -3,6 +3,7 @@ let nativePort = null;
 let hotDictVersion = "";
 let hotDictData = null;
 let currentTheme = null;
+const appliedCssByTab = new Map();
 
 // 在扩展独立后台上下文中维护完成防抖计时器，不受网页切后台定时器节流影响
 let completionTimer = null;
@@ -10,6 +11,115 @@ let lastActivityTitle = "反重力远程控制";
 let lastActivitySnippet = "";
 let hasActiveGeneration = false;
 let lastNotifyTime = 0;
+
+function isExcludedUrl(url) {
+  if (!url) return true;
+  try {
+    const u = new URL(url);
+    const h = u.hostname || "";
+    if (
+      h === "accounts.google.com" ||
+      h === "myaccount.google.com" ||
+      h === "gds.google.com" ||
+      h === "accounts.youtube.com"
+    ) {
+      return true;
+    }
+    return u.protocol !== "https:" && u.protocol !== "http:";
+  } catch (_) {
+    return true;
+  }
+}
+
+function buildEngineThemeCss(cfg) {
+  if (!cfg || typeof cfg !== "object") return "";
+  const bg = cfg.bg || "#0D1118";
+  const surface = cfg.surface || "#151C28";
+  const border = cfg.border || "#253143";
+  const accent = cfg.accent || "#7AA8F8";
+  const isLight = Boolean(cfg.isLight);
+  const scaleMode = cfg.fontScaleMode || "standard";
+  const rootPct = scaleMode === "compact" ? "88%" : scaleMode === "comfortable" ? "116%" : "100%";
+
+  const paletteRules = isLight
+    ? `
+      html {
+        color-scheme: light !important;
+        filter: invert(0.925) hue-rotate(180deg) brightness(1.04) contrast(0.96) !important;
+        background-color: #0a0c10 !important;
+      }
+      img, video, picture, canvas, [style*="background-image"] {
+        filter: invert(1) hue-rotate(180deg) !important;
+      }
+    `
+    : `
+      html, body, #root, #app, main, [role="main"] {
+        color-scheme: dark !important;
+        background-color: ${bg} !important;
+      }
+      [data-agy-bg="base"] {
+        background-color: ${bg} !important;
+      }
+      [data-agy-bg="surface"] {
+        background-color: ${surface} !important;
+        border-color: ${border} !important;
+      }
+      header, nav, aside, [role="dialog"], [role="menu"] {
+        border-color: ${border} !important;
+      }
+    `;
+
+  return `
+    html {
+      font-size: ${rootPct} !important;
+      -webkit-font-smoothing: antialiased !important;
+    }
+    ${paletteRules}
+    pre {
+      border-radius: 14px !important;
+      border: 1px solid ${border} !important;
+      background-color: ${isLight ? "rgba(0,0,0,0.06)" : surface} !important;
+      overflow-x: auto !important;
+      -webkit-overflow-scrolling: touch !important;
+    }
+    textarea, [contenteditable="true"] {
+      caret-color: ${accent} !important;
+    }
+    ::-webkit-scrollbar {
+      width: 4px !important;
+      height: 4px !important;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: ${border} !important;
+      border-radius: 999px !important;
+    }
+    ::selection {
+      background: ${accent}44 !important;
+    }
+  `;
+}
+
+async function applyThemeCssToTab(tabId, url) {
+  if (tabId === undefined || tabId === null) return;
+  const prevCss = appliedCssByTab.get(tabId);
+  if (prevCss && browser.tabs && browser.tabs.removeCSS) {
+    try {
+      await browser.tabs.removeCSS(tabId, { code: prevCss, allFrames: true });
+    } catch (_) {}
+    appliedCssByTab.delete(tabId);
+  }
+  if (!currentTheme || isExcludedUrl(url)) return;
+  const css = buildEngineThemeCss(currentTheme);
+  if (!css || !browser.tabs || !browser.tabs.insertCSS) return;
+  try {
+    await browser.tabs.insertCSS(tabId, {
+      code: css,
+      allFrames: true,
+      runAt: "document_start"
+    });
+    appliedCssByTab.set(tabId, css);
+  } catch (_) {}
+}
 
 function broadcastMessage(payload) {
   browser.tabs.query({}).then((tabs) => {
@@ -39,10 +149,17 @@ function broadcastHotDict() {
 
 function broadcastTheme() {
   if (!currentTheme) return;
-  broadcastMessage({
-    type: "THEME_UPDATE",
-    theme: currentTheme
-  });
+  browser.tabs.query({}).then((tabs) => {
+    for (const tab of tabs) {
+      if (tab.id !== undefined) {
+        applyThemeCssToTab(tab.id, tab.url);
+        browser.tabs.sendMessage(tab.id, {
+          type: "THEME_UPDATE",
+          theme: currentTheme
+        }).catch(() => {});
+      }
+    }
+  }).catch(() => {});
 }
 
 function postNative(payload) {
@@ -77,7 +194,7 @@ function scheduleCompletionCheck(delayMs) {
   }, delayMs);
 }
 
-function loadStoredHotDict() {
+function loadStoredState() {
   if (!browser.storage || !browser.storage.local) return Promise.resolve();
   return browser.storage.local.get(["hotDictVersion", "hotDictData", "currentTheme"]).then((res) => {
     if (res && res.hotDictData && typeof res.hotDictData === "object") {
@@ -135,7 +252,25 @@ function connectNativeHost() {
   } catch (_) {}
 }
 
-browser.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+// 每次标签页加载或刷新时自动通过引擎级 insertCSS 应用当前主题（100% 绕过页面 CSP）
+if (browser.tabs && browser.tabs.onUpdated) {
+  browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (changeInfo.status === "loading" || changeInfo.status === "complete") {
+      const url = changeInfo.url || (tab && tab.url) || "";
+      if (currentTheme && !isExcludedUrl(url)) {
+        applyThemeCssToTab(tabId, url);
+      }
+    }
+  });
+}
+
+if (browser.tabs && browser.tabs.onRemoved) {
+  browser.tabs.onRemoved.addListener((tabId) => {
+    appliedCssByTab.delete(tabId);
+  });
+}
+
+browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg) return false;
   if (msg.type === "GET_STATE") {
     sendResponse({
@@ -153,6 +288,9 @@ browser.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
   if (msg.type === "GET_THEME") {
+    if (sender && sender.tab && sender.tab.id !== undefined) {
+      applyThemeCssToTab(sender.tab.id, sender.tab.url);
+    }
     sendResponse({
       theme: currentTheme
     });
@@ -162,7 +300,6 @@ browser.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     hasActiveGeneration = true;
     if (msg.title) lastActivityTitle = msg.title;
     if (msg.snippet) lastActivitySnippet = msg.snippet;
-    // 如果仍检测到明显运行中（如停止按钮/加载动画），延长等待窗口；否则 3.5 秒静默即判定完成
     const delay = msg.stillWorking ? 6500 : 3500;
     scheduleCompletionCheck(delay);
     return false;
@@ -181,6 +318,6 @@ browser.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   return false;
 });
 
-loadStoredHotDict().then(() => {
+loadStoredState().then(() => {
   connectNativeHost();
 });

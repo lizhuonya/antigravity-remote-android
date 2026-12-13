@@ -11,156 +11,107 @@
     return;
   }
 
-  const STYLE_ID = "agy-remote-theme-style";
-  let currentCfg = {
-    themeId: "dsh_mist",
-    isLight: false,
-    bg: "#0D1118",
-    surface: "#151C28",
-    border: "#253143",
-    accent: "#7AA8F8",
-    fontScaleMode: "standard",
-    fontSizePx: 15.5
-  };
+  let currentCfg = null;
+  let scanTimer = null;
 
-  function buildCss(cfg) {
-    const bg = cfg.bg || "#0D1118";
-    const surface = cfg.surface || "#151C28";
-    const border = cfg.border || "#253143";
-    const accent = cfg.accent || "#7AA8F8";
-    const fs = Number(cfg.fontSizePx) || 15.5;
-    const codeFs = Math.max(12, fs - 2);
-    const isLight = Boolean(cfg.isLight);
-
-    // 针对浅纸主题：采用柔和的浅色阅读观感，同时保护头像、图片、视频与 SVG 色彩不被破坏
-    const lightRules = isLight
-      ? `
-        html {
-          color-scheme: light !important;
-          filter: invert(0.92) hue-rotate(180deg) brightness(1.03) contrast(0.96);
-          background-color: #0b0d10 !important;
-        }
-        img, video, picture, canvas, svg[data-preserve-color], [class*="avatar"], [class*="Avatar"] {
-          filter: invert(1) hue-rotate(180deg) !important;
-        }
-      `
-      : `
-        html, body {
-          color-scheme: dark !important;
-          background-color: ${bg} !important;
-        }
-        main, header, nav, aside, [role="main"], [role="dialog"] {
-          border-color: ${border} !important;
-        }
-      `;
-
-    return `
-      /* Antigravity Remote 精致主题与排版增强 */
-      html, body {
-        transition: background-color 220ms ease, color 220ms ease !important;
-        -webkit-font-smoothing: antialiased !important;
-        text-rendering: optimizeLegibility !important;
-      }
-
-      ${lightRules}
-
-      /* 对话正文与 Markdown 呼吸感排版 */
-      article, [class*="markdown"], [class*="prose"], [class*="message"] {
-        font-size: ${fs}px !important;
-        line-height: 1.66 !important;
-        letter-spacing: 0.01em !important;
-      }
-      p {
-        line-height: 1.66 !important;
-      }
-
-      /* 代码块圆角、质感描边与横向丝滑滚动 */
-      pre {
-        border-radius: 14px !important;
-        border: 1px solid ${border} !important;
-        background-color: ${isLight ? "rgba(0,0,0,0.06)" : surface} !important;
-        padding: 12px 14px !important;
-        overflow-x: auto !important;
-        -webkit-overflow-scrolling: touch !important;
-      }
-      pre code {
-        font-size: ${codeFs}px !important;
-        line-height: 1.55 !important;
-      }
-      :not(pre) > code {
-        border-radius: 6px !important;
-        padding: 1px 5px !important;
-        font-size: 0.92em !important;
-      }
-
-      /* 输入框圆角与克制焦点光晕 */
-      textarea, [contenteditable="true"] {
-        font-size: ${fs}px !important;
-        line-height: 1.55 !important;
-        caret-color: ${accent} !important;
-      }
-      textarea:focus, [contenteditable="true"]:focus {
-        outline-color: ${accent} !important;
-      }
-
-      /* 滚动条极简细化 */
-      ::-webkit-scrollbar {
-        width: 4px !important;
-        height: 4px !important;
-      }
-      ::-webkit-scrollbar-track {
-        background: transparent !important;
-      }
-      ::-webkit-scrollbar-thumb {
-        background: ${border} !important;
-        border-radius: 999px !important;
-      }
-
-      /* 选中文字高亮跟随主题强调色 */
-      ::selection {
-        background: ${accent}44 !important;
-      }
-    `;
+  function parseRgb(str) {
+    if (!str || str === "transparent" || str === "rgba(0, 0, 0, 0)") return null;
+    const m = str.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)/i);
+    if (!m) return null;
+    const a = m[4] !== undefined ? parseFloat(m[4]) : 1;
+    if (a < 0.75) return null;
+    return { r: parseInt(m[1], 10), g: parseInt(m[2], 10), b: parseInt(m[3], 10) };
   }
 
-  function applyTheme(cfg) {
+  /**
+   * 识别反重力网页内层实心深灰容器，打上 data-agy-bg="base" / "surface" 标记，
+   * 配合 background.js 的引擎级 insertCSS 实现纯黑 AMOLED / 雾蓝 / 壁纸色真正覆盖整个主界面！
+   */
+  function tagDarkContainers() {
+    if (!document.body || !currentCfg) return;
+    const isLight = Boolean(currentCfg.isLight);
+
+    // 浅纸模式由引擎级 html filter 整体接管，无需对内层元素改写 data-agy-bg
+    if (isLight) {
+      const tagged = document.querySelectorAll("[data-agy-bg]");
+      for (const el of tagged) el.removeAttribute("data-agy-bg");
+      return;
+    }
+
+    const candidates = document.body.querySelectorAll("div, main, header, nav, aside, section, form");
+    const limit = Math.min(candidates.length, 450);
+    for (let i = 0; i < limit; i++) {
+      const el = candidates[i];
+      if (!el || !el.isConnected) continue;
+      // 跳过已标记或面积过小的装饰元素
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 80 || rect.height < 36) continue;
+
+      const cs = window.getComputedStyle(el);
+      const rgb = parseRgb(cs.backgroundColor);
+      if (!rgb) continue;
+
+      const maxC = Math.max(rgb.r, rgb.g, rgb.b);
+      const minC = Math.min(rgb.r, rgb.g, rgb.b);
+      const chroma = maxC - minC;
+
+      // 仅对中性深灰（避免误伤彩色按钮、代码高亮、状态徽章）进行主题映射
+      if (chroma <= 22 && maxC <= 58) {
+        const avg = (rgb.r + rgb.g + rgb.b) / 3;
+        if (avg <= 28) {
+          el.setAttribute("data-agy-bg", "base");
+        } else {
+          el.setAttribute("data-agy-bg", "surface");
+        }
+      }
+    }
+  }
+
+  function scheduleTagScan() {
+    if (scanTimer) clearTimeout(scanTimer);
+    scanTimer = setTimeout(() => {
+      scanTimer = null;
+      try { tagDarkContainers(); } catch (_) {}
+    }, 150);
+  }
+
+  function applyThemeConfig(cfg) {
     if (!cfg || typeof cfg !== "object") return;
-    currentCfg = Object.assign({}, currentCfg, cfg);
-    try {
-      const root = document.head || document.documentElement;
-      if (!root) {
-        setTimeout(() => applyTheme(currentCfg), 60);
-        return;
+    currentCfg = cfg;
+    scheduleTagScan();
+    setTimeout(scheduleTagScan, 600);
+    setTimeout(scheduleTagScan, 1600);
+  }
+
+  function startObserver() {
+    if (!document.body) {
+      setTimeout(startObserver, 200);
+      return;
+    }
+    const mo = new MutationObserver(() => {
+      if (currentCfg && !currentCfg.isLight) {
+        scheduleTagScan();
       }
-      let styleEl = document.getElementById(STYLE_ID);
-      if (!styleEl) {
-        styleEl = document.createElement("style");
-        styleEl.id = STYLE_ID;
-        root.appendChild(styleEl);
-      }
-      styleEl.textContent = buildCss(currentCfg);
-    } catch (_) {}
+    });
+    mo.observe(document.body, { childList: true, subtree: true });
+    scheduleTagScan();
   }
 
   if (typeof browser !== "undefined" && browser.runtime) {
     browser.runtime.onMessage.addListener((msg) => {
       if (msg && msg.type === "THEME_UPDATE" && msg.theme) {
-        applyTheme(msg.theme);
+        applyThemeConfig(msg.theme);
       }
     });
 
     browser.runtime.sendMessage({ type: "GET_THEME" })
       .then((res) => {
         if (res && res.theme) {
-          applyTheme(res.theme);
-        } else {
-          applyTheme(currentCfg);
+          applyThemeConfig(res.theme);
         }
       })
-      .catch(() => {
-        applyTheme(currentCfg);
-      });
-  } else {
-    applyTheme(currentCfg);
+      .catch(() => {});
   }
+
+  startObserver();
 })();

@@ -62,6 +62,9 @@ class TranslatorBridge(
                                                     val title = message.optString("title", "反重力远程控制")
                                                     val body = message.optString("body", "会话任务已完成，点击查看")
                                                     onTaskEvent?.invoke(event, title, body)
+                                                } else if (type == "AGENT_RUNTIME_STATE") {
+                                                    val working = message.optBoolean("working", false)
+                                                    RemoteKeepAliveService.setAgentWorking(appContext, working)
                                                 } else if (type == "READY") {
                                                     pushState(enabled)
                                                     pushCurrentTheme()

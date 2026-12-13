@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 
@@ -20,18 +21,65 @@ import androidx.core.content.ContextCompat
  */
 class RemoteKeepAliveService : Service() {
 
+    private var taskWakeLock: PowerManager.WakeLock? = null
+
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
     }
 
+    override fun onDestroy() {
+        releaseTaskWakeLock()
+        super.onDestroy()
+    }
+
+    private fun acquireTaskWakeLock() {
+        try {
+            if (taskWakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                taskWakeLock = pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "AntigravityRemote::AgentWorkingLock"
+                ).apply {
+                    setReferenceCounted(false)
+                }
+            }
+            // 最长持有 15 分钟自动释放，兼顾锁屏通知必达与省电安全
+            taskWakeLock?.acquire(15 * 60 * 1000L)
+        } catch (_: Exception) {
+            // 忽略极端设备权限限制
+        }
+    }
+
+    private fun releaseTaskWakeLock() {
+        try {
+            val wl = taskWakeLock
+            if (wl != null && wl.isHeld) {
+                wl.release()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                releaseTaskWakeLock()
                 AppPrefs(this).keepAliveEnabled = false
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_SET_AGENT_WORKING -> {
+                val working = intent.getBooleanExtra(EXTRA_WORKING, false)
+                val statusText = if (working) {
+                    acquireTaskWakeLock()
+                    "智能体正在执行任务，完成后将响铃提醒"
+                } else {
+                    releaseTaskWakeLock()
+                    getString(R.string.notification_text_default)
+                }
+                startOrUpdateForeground(statusText)
             }
             ACTION_UPDATE_STATUS -> {
                 val statusText = intent.getStringExtra(EXTRA_STATUS_TEXT)
@@ -130,7 +178,27 @@ class RemoteKeepAliveService : Service() {
         private const val NOTIFICATION_ID = 10086
         private const val ACTION_STOP = "com.antigravity.remote.action.STOP_SERVICE"
         private const val ACTION_UPDATE_STATUS = "com.antigravity.remote.action.UPDATE_STATUS"
+        private const val ACTION_SET_AGENT_WORKING = "com.antigravity.remote.action.SET_AGENT_WORKING"
         private const val EXTRA_STATUS_TEXT = "extra_status_text"
+        private const val EXTRA_WORKING = "extra_working"
+
+        fun setAgentWorking(context: Context, working: Boolean) {
+            val prefs = AppPrefs(context)
+            if (!prefs.keepAliveEnabled && !prefs.taskAlertEnabled) return
+            val intent = Intent(context, RemoteKeepAliveService::class.java).apply {
+                action = ACTION_SET_AGENT_WORKING
+                putExtra(EXTRA_WORKING, working)
+            }
+            try {
+                if (working) {
+                    ContextCompat.startForegroundService(context, intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (_: Exception) {
+                // 后台限制时安全忽略
+            }
+        }
 
         fun start(context: Context, statusText: String? = null) {
             val intent = Intent(context, RemoteKeepAliveService::class.java).apply {

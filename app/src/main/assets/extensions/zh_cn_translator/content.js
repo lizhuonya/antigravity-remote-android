@@ -96,6 +96,8 @@
   let workingEnteredAt = 0;
   let prevHasApproval = false;
   let userCancelledAt = 0;
+  let lastEvalAt = 0;
+  let microtaskQueued = false;
 
   const WORKING_SELECTORS = [
     ".agy-stop-button",
@@ -117,10 +119,26 @@
 
   function isElementVisible(el) {
     if (!el || !el.isConnected) return false;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return false;
+    if (el.hidden || el.getAttribute("aria-hidden") === "true") return false;
     const cs = window.getComputedStyle(el);
-    return cs.display !== "none" && cs.visibility !== "hidden" && parseFloat(cs.opacity || "1") > 0.05;
+    if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity || "1") <= 0.05) {
+      return false;
+    }
+    // 后台/锁屏时 GeckoView 可能挂起布局尺寸（rect 为 0x0），改为检查祖先是否被 display:none 隐藏
+    if (document.hidden) {
+      let p = el.parentElement;
+      let depth = 0;
+      while (p && p !== document.body && depth < 12) {
+        if (p.hidden) return false;
+        const pcs = window.getComputedStyle(p);
+        if (pcs.display === "none" || pcs.visibility === "hidden") return false;
+        p = p.parentElement;
+        depth++;
+      }
+      return true;
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
   }
 
   function hasVisibleMatch(selector) {
@@ -263,7 +281,7 @@
       const workedMs = now - workingEnteredAt;
       const manuallyCancelled = now - userCancelledAt < 5000;
 
-      if (manuallyCancelled || sig.hasApproval || workedMs < 1200 || now < routeIgnoreUntil) {
+      if (manuallyCancelled || sig.hasApproval || workedMs < 400 || now < routeIgnoreUntil) {
         sendMsg({ type: "AGENT_CANCELLED", conversationKey: href });
       } else {
         sendMsg({
@@ -283,12 +301,21 @@
       return;
     }
 
-    // 捕获用户主动点击停止按钮，手动停止时不发“已完成”通知
+    // 捕获用户主动点击停止按钮，手动停止时不发“已完成”通知；点击发送按钮时提前武装运行态（防发完秒锁屏漏捕）
     document.addEventListener("click", (ev) => {
-      const target = ev.target && ev.target.closest ? ev.target.closest(WORKING_SELECTORS) : null;
-      if (target) {
+      const stopTarget = ev.target && ev.target.closest ? ev.target.closest(WORKING_SELECTORS) : null;
+      if (stopTarget) {
         userCancelledAt = Date.now();
         sendMsg({ type: "AGENT_CANCELLED", conversationKey: window.location.href });
+        return;
+      }
+      const sendTarget = ev.target && ev.target.closest ? ev.target.closest(SEND_READY_SELECTORS) : null;
+      if (sendTarget && !sendTarget.disabled && sendTarget.getAttribute("aria-disabled") !== "true") {
+        sendMsg({
+          type: "AGENT_ARMED",
+          conversationKey: window.location.href,
+          title: document.title || "反重力远程控制"
+        });
       }
     }, true);
 
@@ -297,15 +324,25 @@
     wasWorking = initSnap.isWorking;
     workingEnteredAt = initSnap.isWorking ? Date.now() : 0;
     prevHasApproval = initSnap.hasApproval;
+    if (wasWorking) {
+      sendMsg({
+        type: "AGENT_WORKING",
+        conversationKey: window.location.href,
+        title: document.title || "反重力远程控制"
+      });
+    }
 
-    // 防抖式 DOM 监听 + 1.5s 兜底巡检，确保切后台或按钮属性变化也能第一时间捕获
-    let evalTimer = null;
+    // 关键：使用微任务 + 时间戳节流，严禁依赖 setTimeout（后台/锁屏时 setTimeout 会被浏览器冻结！）
     const scheduleEval = () => {
-      if (evalTimer) return;
-      evalTimer = setTimeout(() => {
-        evalTimer = null;
+      if (microtaskQueued) return;
+      microtaskQueued = true;
+      Promise.resolve().then(() => {
+        microtaskQueued = false;
+        const now = Date.now();
+        if (now - lastEvalAt < 220) return;
+        lastEvalAt = now;
         evaluateAgentState();
-      }, 300);
+      });
     };
 
     const mo = new MutationObserver(scheduleEval);
@@ -314,6 +351,12 @@
       subtree: true,
       attributes: true,
       attributeFilter: ["class", "data-testid", "data-status-kind", "disabled", "aria-disabled"]
+    });
+
+    // 切回可见或切后台瞬间也立刻评估一次
+    document.addEventListener("visibilitychange", () => {
+      lastEvalAt = 0;
+      evaluateAgentState();
     });
 
     setInterval(evaluateAgentState, 1500);

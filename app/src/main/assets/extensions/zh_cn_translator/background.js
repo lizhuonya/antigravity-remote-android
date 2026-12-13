@@ -6,9 +6,11 @@ let currentTheme = null;
 
 // 严格状态机：仅在真实运行态结束后稳定空闲时触发 1 次完成通知，绝不因文字变动误报
 let completionTimer = null;
+let armedExpireTimer = null;
 let lastActivityTitle = "反重力远程控制";
 let lastActivitySnippet = "";
 let isAgentWorking = false;
+let nativeWakeActive = false;
 let lastCompletedNotifyAt = 0;
 let lastApprovalNotifyAt = 0;
 
@@ -53,6 +55,23 @@ function postNative(payload) {
   } catch (_) {}
 }
 
+function setNativeWorkingState(working, title) {
+  if (nativeWakeActive === working) return;
+  nativeWakeActive = working;
+  postNative({
+    type: "AGENT_RUNTIME_STATE",
+    working: working,
+    title: title || lastActivityTitle || "反重力远程控制"
+  });
+}
+
+function cancelArmedExpireTimer() {
+  if (armedExpireTimer) {
+    clearTimeout(armedExpireTimer);
+    armedExpireTimer = null;
+  }
+}
+
 function cancelCompletionTimer() {
   if (completionTimer) {
     clearTimeout(completionTimer);
@@ -66,6 +85,7 @@ function scheduleCompletionConfirm(delayMs) {
     completionTimer = null;
     if (!isAgentWorking) return;
     isAgentWorking = false;
+    setNativeWorkingState(false, lastActivityTitle);
     const now = Date.now();
     if (now - lastCompletedNotifyAt < 12000) return;
     lastCompletedNotifyAt = now;
@@ -165,29 +185,48 @@ browser.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (msg.type === "AGENT_RESET" || msg.type === "AGENT_CANCELLED") {
     cancelCompletionTimer();
+    cancelArmedExpireTimer();
     isAgentWorking = false;
+    setNativeWorkingState(false, lastActivityTitle);
+    return false;
+  }
+  if (msg.type === "AGENT_ARMED") {
+    // 用户点击发送后提前唤醒锁屏保活（最多 15 秒等待真正进入 WORKING，防止秒锁屏漏接任务）
+    if (msg.title) lastActivityTitle = msg.title;
+    setNativeWorkingState(true, lastActivityTitle);
+    cancelArmedExpireTimer();
+    armedExpireTimer = setTimeout(() => {
+      armedExpireTimer = null;
+      if (!isAgentWorking) {
+        setNativeWorkingState(false, lastActivityTitle);
+      }
+    }, 15000);
     return false;
   }
   if (msg.type === "AGENT_WORKING") {
     cancelCompletionTimer();
+    cancelArmedExpireTimer();
     isAgentWorking = true;
     if (msg.title) lastActivityTitle = msg.title;
+    setNativeWorkingState(true, lastActivityTitle);
     return false;
   }
   if (msg.type === "AGENT_IDLE_CANDIDATE") {
     if (isAgentWorking) {
       if (msg.title) lastActivityTitle = msg.title;
       if (msg.snippet) lastActivitySnippet = msg.snippet;
-      // 稳定空闲 2.5 秒确认（过滤多轮工具调用之间停止按钮偶发闪烁）
+      // 稳定空闲 2.2~2.8 秒确认（过滤多轮工具调用之间停止按钮偶发闪烁）
       scheduleCompletionConfirm(msg.sendReady ? 2200 : 2800);
     }
     return false;
   }
   if (msg.type === "TASK_EVENT" && nativePort) {
     if (msg.event === "APPROVAL") {
-      // 等待审批时取消完成确认计时器，避免同时弹出两条通知
+      // 等待审批时取消完成确认计时器，释放锁屏唤醒并避免同时弹出两条通知
       cancelCompletionTimer();
+      cancelArmedExpireTimer();
       isAgentWorking = false;
+      setNativeWorkingState(false, lastActivityTitle);
       const now = Date.now();
       if (now - lastApprovalNotifyAt < 15000) return false;
       lastApprovalNotifyAt = now;

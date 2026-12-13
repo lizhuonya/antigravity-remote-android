@@ -263,7 +263,16 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         isAppInForeground = false
-        // 保持后台渲染与长连接活跃，确保切到别的软件时能持续监测任务完成并弹出声音通知
+        // 保持后台渲染与长连接活跃，确保切到别的软件或锁屏时能持续监测任务完成并弹出声音通知
+        if (::geckoSession.isInitialized && (prefs.keepAliveEnabled || prefs.taskAlertEnabled)) {
+            geckoSession.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+            geckoSession.setActive(true)
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        isAppInForeground = false
         if (::geckoSession.isInitialized && (prefs.keepAliveEnabled || prefs.taskAlertEnabled)) {
             geckoSession.setPriorityHint(GeckoSession.PRIORITY_HIGH)
             geckoSession.setActive(true)

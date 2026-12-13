@@ -39,7 +39,7 @@ browser.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     sendResponse({ enabled: zhEnabled });
     return true;
   }
-  if (msg.type === "STATS" && nativePort) {
+  if ((msg.type === "STATS" || msg.type === "TASK_EVENT") && nativePort) {
     try {
       nativePort.postMessage(msg);
     } catch (_) {}

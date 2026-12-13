@@ -15,6 +15,10 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_KEEP_ALIVE, true)
         set(value) = prefs.edit().putBoolean(KEY_KEEP_ALIVE, value).apply()
 
+    var taskAlertEnabled: Boolean
+        get() = prefs.getBoolean(KEY_TASK_ALERT, true)
+        set(value) = prefs.edit().putBoolean(KEY_TASK_ALERT, value).apply()
+
     var desktopMode: Boolean
         get() = prefs.getBoolean(KEY_DESKTOP_MODE, false)
         set(value) = prefs.edit().putBoolean(KEY_DESKTOP_MODE, value).apply()
@@ -35,6 +39,7 @@ class AppPrefs(context: Context) {
         const val DEFAULT_URL = "https://antigravity.google.com"
         private const val KEY_ZH_CN = "zh_cn_enabled"
         private const val KEY_KEEP_ALIVE = "keep_alive_enabled"
+        private const val KEY_TASK_ALERT = "task_alert_enabled"
         private const val KEY_DESKTOP_MODE = "desktop_mode"
         private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
         private const val KEY_FAB_HIDDEN = "fab_hidden"

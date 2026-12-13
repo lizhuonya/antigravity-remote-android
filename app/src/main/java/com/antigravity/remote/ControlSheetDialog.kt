@@ -27,6 +27,8 @@ class ControlSheetDialog(
         fun onLoadCustomUrl(url: String)
         fun onZhCnToggled(enabled: Boolean)
         fun onKeepAliveToggled(enabled: Boolean)
+        fun onTaskAlertToggled(enabled: Boolean)
+        fun onTestTaskAlert()
         fun onDesktopModeToggled(enabled: Boolean)
         fun onKeepScreenOnToggled(enabled: Boolean)
         fun onToggleFabVisibility()
@@ -44,6 +46,7 @@ class ControlSheetDialog(
         // 初始化开关状态
         binding.switchZhCn.isChecked = prefs.zhCnEnabled
         binding.switchKeepAlive.isChecked = prefs.keepAliveEnabled
+        binding.switchTaskAlert.isChecked = prefs.taskAlertEnabled
         binding.switchDesktopMode.isChecked = prefs.desktopMode
         binding.switchKeepScreenOn.isChecked = prefs.keepScreenOn
         binding.btnHideFab.text = if (prefs.fabHidden) "显示悬浮球" else "隐藏悬浮球"
@@ -83,6 +86,15 @@ class ControlSheetDialog(
         binding.switchKeepAlive.setOnCheckedChangeListener { _, isChecked ->
             prefs.keepAliveEnabled = isChecked
             callbacks.onKeepAliveToggled(isChecked)
+        }
+
+        binding.switchTaskAlert.setOnCheckedChangeListener { _, isChecked ->
+            prefs.taskAlertEnabled = isChecked
+            callbacks.onTaskAlertToggled(isChecked)
+        }
+
+        binding.btnTestAlert.setOnClickListener {
+            callbacks.onTestTaskAlert()
         }
 
         binding.switchDesktopMode.setOnCheckedChangeListener { _, isChecked ->

@@ -36,6 +36,8 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.PromptDelegate
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.StorageController
+import org.mozilla.geckoview.WebNotification
+import org.mozilla.geckoview.WebNotificationDelegate
 import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
@@ -175,7 +177,37 @@ class MainActivity : AppCompatActivity() {
         setupBackNavigation()
 
         val runtime = getOrCreateRuntime()
-        translatorBridge = TranslatorBridge(prefs.zhCnEnabled)
+        TaskAlertNotifier.ensureChannel(this)
+        runtime.webNotificationDelegate = object : WebNotificationDelegate {
+            override fun onShowNotification(notification: WebNotification) {
+                val title = notification.title?.takeIf { it.isNotBlank() } ?: "反重力远程控制"
+                val body = notification.text?.takeIf { it.isNotBlank() } ?: "代理任务状态已更新，点击查看"
+                TaskAlertNotifier.notifyTaskEvent(
+                    context = applicationContext,
+                    title = title,
+                    body = body,
+                    dedupKey = "web_notif"
+                )
+            }
+        }
+
+        translatorBridge = TranslatorBridge(prefs.zhCnEnabled) { event, pageTitle, body ->
+            val cleanTitle = when (event) {
+                "APPROVAL" -> "反重力 · 需要你的审批确认"
+                else -> "反重力 · 会话任务已完成"
+            }
+            val cleanBody = if (pageTitle.isNotBlank() && !pageTitle.equals("Antigravity", true)) {
+                "[$pageTitle] $body"
+            } else {
+                body
+            }
+            TaskAlertNotifier.notifyTaskEvent(
+                context = applicationContext,
+                title = cleanTitle,
+                body = cleanBody,
+                dedupKey = "state_$event"
+            )
+        }
         setupGeckoSession(runtime)
 
         val initialUrl = extractTargetUrl(intent) ?: prefs.lastUrl.ifBlank { AppPrefs.DEFAULT_URL }
@@ -188,9 +220,19 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        if (prefs.keepAliveEnabled) {
-            ensureNotificationAndStartService()
+        if (prefs.keepAliveEnabled || prefs.taskAlertEnabled) {
+            ensureNotificationPermissionAndService()
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        isAppInForeground = true
+    }
+
+    override fun onPause() {
+        super.onPause()
+        isAppInForeground = false
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -612,11 +654,35 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onKeepAliveToggled(enabled: Boolean) {
                     if (enabled) {
-                        ensureNotificationAndStartService()
+                        ensureNotificationPermissionAndService()
                     } else {
                         RemoteKeepAliveService.stop(this@MainActivity)
                         Toast.makeText(this@MainActivity, "已关闭状态栏常驻通知", Toast.LENGTH_SHORT).show()
                     }
+                }
+
+                override fun onTaskAlertToggled(enabled: Boolean) {
+                    if (enabled) {
+                        ensureNotificationPermissionAndService()
+                        Toast.makeText(
+                            this@MainActivity,
+                            "已开启后台完成/审批声音提醒",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        Toast.makeText(this@MainActivity, "已关闭会话完成声音提醒", Toast.LENGTH_SHORT).show()
+                    }
+                }
+
+                override fun onTestTaskAlert() {
+                    ensureNotificationPermissionAndService()
+                    TaskAlertNotifier.notifyTaskEvent(
+                        context = this@MainActivity,
+                        title = "反重力 · 会话任务已完成（测试）",
+                        body = "当你切到其他软件时，代理干完活或等待审批就会这样响铃提醒你",
+                        dedupKey = "test_${System.currentTimeMillis()}",
+                        forceInForeground = true
+                    )
                 }
 
                 override fun onDesktopModeToggled(enabled: Boolean) {
@@ -673,7 +739,7 @@ class MainActivity : AppCompatActivity() {
         ).show()
     }
 
-    private fun ensureNotificationAndStartService() {
+    private fun ensureNotificationPermissionAndService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 this,
@@ -684,7 +750,9 @@ class MainActivity : AppCompatActivity() {
                 return
             }
         }
-        RemoteKeepAliveService.start(this)
+        if (prefs.keepAliveEnabled) {
+            RemoteKeepAliveService.start(this)
+        }
     }
 
     private fun applyScreenOnFlag(enabled: Boolean) {
@@ -705,6 +773,10 @@ class MainActivity : AppCompatActivity() {
     companion object {
         const val ACTION_OPEN_FROM_NOTIFICATION = "com.antigravity.remote.action.OPEN_FROM_NOTIF"
         const val ACTION_REFRESH_FROM_NOTIFICATION = "com.antigravity.remote.action.REFRESH_FROM_NOTIF"
+        const val ACTION_OPEN_FROM_ALERT = "com.antigravity.remote.action.OPEN_FROM_ALERT"
+
+        @Volatile
+        var isAppInForeground: Boolean = false
 
         @Volatile
         private var sharedRuntime: GeckoRuntime? = null

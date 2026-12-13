@@ -8,7 +8,10 @@ import org.mozilla.geckoview.WebExtension
 /**
  * 负责加载内置的网页实时汉化 WebExtension，并与之进行开关状态同步和状态诊断。
  */
-class TranslatorBridge(private var enabled: Boolean) {
+class TranslatorBridge(
+    private var enabled: Boolean,
+    private val onTaskEvent: ((event: String, title: String, body: String) -> Unit)? = null
+) {
     private var nativePort: WebExtension.Port? = null
     private var installed = false
 
@@ -50,6 +53,11 @@ class TranslatorBridge(private var enabled: Boolean) {
                                                     } else {
                                                         "汉化已暂停"
                                                     }
+                                                } else if (type == "TASK_EVENT") {
+                                                    val event = message.optString("event", "COMPLETED")
+                                                    val title = message.optString("title", "反重力远程控制")
+                                                    val body = message.optString("body", "会话任务已完成，点击查看")
+                                                    onTaskEvent?.invoke(event, title, body)
                                                 } else if (type == "READY") {
                                                     pushState(enabled)
                                                 }

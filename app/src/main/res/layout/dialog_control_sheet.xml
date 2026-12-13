@@ -178,6 +178,19 @@
                 android:background="@color/divider_dark" />
 
             <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/switchTaskAlert"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:text="会话完成/待审批声音提醒（后台生效）"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:background="@color/divider_dark" />
+
+            <com.google.android.material.materialswitch.MaterialSwitch
                 android:id="@+id/switchDesktopMode"
                 android:layout_width="match_parent"
                 android:layout_height="52dp"
@@ -204,6 +217,16 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnTestAlert"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="0dp"
+                android:layout_height="44dp"
+                android:layout_weight="1"
+                android:text="测试提示音"
+                android:textColor="@color/accent_cyan"
+                android:textSize="13sp" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnHideFab"

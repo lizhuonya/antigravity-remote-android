@@ -442,4 +442,107 @@
   );
 
   window.addEventListener("touchcancel", () => resetTouch(true), { passive: true, capture: true });
+
+  // ==================== 点击项目/列表右侧「+」新建会话增强 ====================
+  // 反重力移动端点击「+」仅切换目标工作区并在异步 queueMicrotask 里聚焦输入框，
+  // Android GeckoView 会拦截异步聚焦导致软键盘弹不出、看起来像“无反应”。
+  // 这里在同步 click 冒泡阶段（仍在用户手势栈内）主动聚焦编辑器弹起软键盘，并给轻量视觉反馈。
+  let toastEl = null;
+  let toastTimer = null;
+
+  function showMiniToast(text) {
+    if (!document.body || !text) return;
+    if (!toastEl || !toastEl.isConnected) {
+      const el = document.createElement("div");
+      el.id = "agy-mini-toast";
+      el.style.setProperty("position", "fixed", "important");
+      el.style.setProperty("left", "50%", "important");
+      el.style.setProperty("bottom", "124px", "important");
+      el.style.setProperty("transform", "translateX(-50%)", "important");
+      el.style.setProperty("z-index", "2147483641", "important");
+      el.style.setProperty("pointer-events", "none", "important");
+      el.style.setProperty("padding", "7px 14px", "important");
+      el.style.setProperty("border-radius", "999px", "important");
+      el.style.setProperty("font-size", "12px", "important");
+      el.style.setProperty("font-weight", "600", "important");
+      el.style.setProperty("max-width", "86vw", "important");
+      el.style.setProperty("overflow", "hidden", "important");
+      el.style.setProperty("text-overflow", "ellipsis", "important");
+      el.style.setProperty("white-space", "nowrap", "important");
+      el.style.setProperty("box-shadow", "0 6px 20px rgba(0, 0, 0, 0.24)", "important");
+      el.style.setProperty("transition", "opacity 180ms ease", "important");
+      document.body.appendChild(el);
+      toastEl = el;
+    }
+    const rootStyle = document.documentElement.style;
+    const isLight = rootStyle.getPropertyValue("color-scheme") === "light";
+    const bg = rootStyle.getPropertyValue("--mat-sys-primary") || (isLight ? "#2A63C8" : "#7AA8F8");
+    const fg = rootStyle.getPropertyValue("--mat-sys-on-primary") || (isLight ? "#FFFFFF" : "#0D1B33");
+    toastEl.textContent = text;
+    toastEl.style.setProperty("background-color", bg, "important");
+    toastEl.style.setProperty("color", fg, "important");
+    toastEl.style.setProperty("opacity", "0.96", "important");
+
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      if (toastEl) toastEl.style.setProperty("opacity", "0", "important");
+    }, 1800);
+  }
+
+  function isNewConversationPlusButton(btn) {
+    if (!btn) return false;
+    const aria = (btn.getAttribute("aria-label") || btn.getAttribute("title") || "").trim();
+    if (/(new conversation|new chat|新建对话|新对话|新建会话)/i.test(aria)) return true;
+    const txt = (btn.textContent || "").trim();
+    if (txt === "add" || txt === "+") {
+      // 确保位于列表区域内，不误伤底部输入框左侧的附件「+」按钮
+      if (btn.closest(".surface-composer")) return false;
+      if (btn.closest("[data-testid='conversation-list-sidebar']")) return true;
+    }
+    return false;
+  }
+
+  window.addEventListener(
+    "click",
+    (ev) => {
+      const target = ev.target;
+      if (!target || !target.closest) return;
+      const btn = target.closest("button, [role='button']");
+      if (!isNewConversationPlusButton(btn)) return;
+
+      // 提取所属项目/分组名称用于提示
+      let label = "";
+      const row = btn.closest("div, li, header");
+      if (row) {
+        const cloneText = (row.textContent || "").replace(/add|\+|folder/gi, "").replace(/\s+/g, " ").trim();
+        if (cloneText && cloneText.length <= 36) {
+          label = cloneText;
+        }
+      }
+
+      // 同步聚焦底部输入框（保持在用户点击手势栈内以成功拉起 Android 软键盘）
+      const editor =
+        findVisible(".surface-composer [contenteditable='true']") ||
+        findVisible("[data-testid='agent-input-box'] [contenteditable='true']") ||
+        findVisible("[contenteditable='true']");
+      if (editor) {
+        try { editor.focus({ preventScroll: false }); } catch (_) { try { editor.focus(); } catch (__) {} }
+        const composer = editor.closest(".surface-composer");
+        if (composer) {
+          const accent = document.documentElement.style.getPropertyValue("--mat-sys-primary") || "#7AA8F8";
+          composer.style.setProperty("box-shadow", `0 0 0 2px ${accent}`, "important");
+          setTimeout(() => {
+            composer.style.removeProperty("box-shadow");
+          }, 800);
+        }
+      }
+
+      if (label) {
+        showMiniToast(`已选中「${label}」，输入消息即新建会话`);
+      } else {
+        showMiniToast("已就绪，在底部输入消息即新建会话");
+      }
+    },
+    false
+  );
 })();

@@ -228,6 +228,9 @@ class MainActivity : AppCompatActivity() {
             ensureNotificationPermissionAndService()
         }
 
+        // 启动时自动清理已安装完成或过期的本地安装包缓存，释放存储空间
+        AppUpdater.cleanupObsoleteCache(this)
+
         // 启动后延迟 4 秒静默检查一次 GitHub 新版本与新版汉化词典（无更新不打扰）
         binding.rootContainer.postDelayed({
             if (!isFinishing && !isDestroyed) {

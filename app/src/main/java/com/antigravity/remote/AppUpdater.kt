@@ -51,9 +51,39 @@ object AppUpdater {
         val apkName: String,
         val downloadUrl: String,
         val sizeBytes: Long,
+        val apkSha256: String,
         val htmlUrl: String,
-        val matchedPatch: DeltaPatchInfo? = null
+        val matchedPatch: DeltaPatchInfo? = null,
+        val cachedApkFile: File? = null
     )
+
+    /**
+     * 启动时自动清理已安装完成或已过时的本地安装包缓存，避免长期占用手机存储。
+     */
+    fun cleanupObsoleteCache(activity: Activity) {
+        ioExecutor.execute {
+            try {
+                val updateDir = File(activity.cacheDir, "updates")
+                if (!updateDir.exists()) return@execute
+                val currentVer = getCurrentVersionName(activity)
+                val apkRegex = Regex("""AntigravityRemote-v([0-9.]+)\.apk""", RegexOption.IGNORE_CASE)
+                updateDir.listFiles()?.forEach { file ->
+                    if (!file.isFile) return@forEach
+                    val m = apkRegex.matchEntire(file.name)
+                    if (m == null) {
+                        // 清理残留的 .agydelta 或临时文件
+                        file.delete()
+                    } else {
+                        val fileVer = m.groupValues[1]
+                        // 当前已装版本 >= 缓存包版本时，说明已安装成功，自动删除释放空间
+                        if (!isNewerVersion(fileVer, currentVer)) {
+                            file.delete()
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+    }
 
     fun getCurrentVersionName(activity: Activity): String {
         return try {
@@ -72,7 +102,8 @@ object AppUpdater {
         ioExecutor.execute {
             try {
                 val baseApk = File(activity.applicationInfo.sourceDir)
-                val release = fetchLatestRelease(baseApk)
+                val updateDir = File(activity.cacheDir, "updates")
+                val release = fetchLatestRelease(baseApk, updateDir)
                 val currentVer = getCurrentVersionName(activity)
 
                 activity.runOnUiThread {
@@ -109,7 +140,7 @@ object AppUpdater {
         }
     }
 
-    private fun fetchLatestRelease(baseApk: File): ReleaseInfo? {
+    private fun fetchLatestRelease(baseApk: File, updateDir: File): ReleaseInfo? {
         val conn = (URL(LATEST_API).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 12_000
@@ -150,41 +181,74 @@ object AppUpdater {
             }
             if (downloadUrl.isEmpty()) return null
 
-            // 尝试拉取 update_manifest.json 并匹配本机已安装 APK 的增量补丁
-            val matchedPatch = if (manifestUrl.isNotEmpty() && baseApk.exists() && baseApk.canRead()) {
-                tryMatchDeltaPatch(manifestUrl, baseApk, assetUrlMap)
-            } else {
-                null
+            val versionName = tag.removePrefix("v").removePrefix("V")
+            var apkSha256 = ""
+            var matchedPatch: DeltaPatchInfo? = null
+
+            // 解析 update_manifest.json：获取整包 SHA-256 并匹配本机增量补丁
+            if (manifestUrl.isNotEmpty()) {
+                val manifestResult = tryParseManifest(manifestUrl, baseApk, assetUrlMap)
+                apkSha256 = manifestResult.first
+                matchedPatch = manifestResult.second
             }
+
+            // 检查本地是否已有完整下载/合成好、且校验通过的最新版 APK（避免用户取消安装后重复下载）
+            val cachedApk = findValidCachedApk(updateDir, versionName, sizeBytes, apkSha256)
 
             return ReleaseInfo(
                 tagName = tag,
-                versionName = tag.removePrefix("v").removePrefix("V"),
+                versionName = versionName,
                 title = json.optString("name", tag).ifBlank { tag },
                 notes = json.optString("body", "").ifBlank { "包含体验优化与问题修复。" },
                 apkName = apkName,
                 downloadUrl = downloadUrl,
                 sizeBytes = sizeBytes,
+                apkSha256 = apkSha256,
                 htmlUrl = json.optString("html_url", "https://github.com/$REPO/releases/latest"),
-                matchedPatch = matchedPatch
+                matchedPatch = matchedPatch,
+                cachedApkFile = cachedApk
             )
         } finally {
             conn.disconnect()
         }
     }
 
-    private fun tryMatchDeltaPatch(
+    private fun findValidCachedApk(
+        updateDir: File,
+        versionName: String,
+        expectedSize: Long,
+        expectedSha256: String
+    ): File? {
+        val candidate = File(updateDir, "AntigravityRemote-v$versionName.apk")
+        if (!candidate.exists() || !candidate.isFile) return null
+        if (expectedSize > 0L && candidate.length() != expectedSize) return null
+        if (expectedSha256.isNotBlank()) {
+            val actualSha = try {
+                DeltaPatcher.sha256Hex(candidate)
+            } catch (_: Exception) {
+                return null
+            }
+            if (!actualSha.equals(expectedSha256, ignoreCase = true)) return null
+        }
+        return candidate
+    }
+
+    private fun tryParseManifest(
         manifestUrl: String,
         baseApk: File,
         assetUrlMap: Map<String, String>
-    ): DeltaPatchInfo? {
+    ): Pair<String, DeltaPatchInfo?> {
         return try {
             val text = fetchTextWithRedirects(manifestUrl)
             val manifest = JSONObject(text)
             val targetSha = manifest.optString("apkSha256", "")
             val targetSize = manifest.optLong("apkSize", 0L)
-            val patches = manifest.optJSONArray("patches") ?: return null
-            if (targetSha.isBlank() || targetSize <= 0L || patches.length() == 0) return null
+            val patches = manifest.optJSONArray("patches")
+            if (targetSha.isBlank() || targetSize <= 0L || patches == null || patches.length() == 0 ||
+                !baseApk.exists() || !baseApk.canRead()
+            ) {
+                return Pair(targetSha, null)
+            }
 
             val localSha = DeltaPatcher.sha256Hex(baseApk)
             for (i in 0 until patches.length()) {
@@ -196,21 +260,24 @@ object AppUpdater {
                     val patchSize = p.optLong("size", 0L)
                     val patchSha = p.optString("sha256", "")
                     if (patchSize <= 0L || patchSha.isBlank()) continue
-                    return DeltaPatchInfo(
-                        fromVersion = p.optString("fromVersion", ""),
-                        fromSha256 = fromSha,
-                        patchName = patchName,
-                        patchDownloadUrl = patchUrl,
-                        patchSizeBytes = patchSize,
-                        patchSha256 = patchSha,
-                        targetApkSha256 = targetSha,
-                        targetApkSizeBytes = targetSize
+                    return Pair(
+                        targetSha,
+                        DeltaPatchInfo(
+                            fromVersion = p.optString("fromVersion", ""),
+                            fromSha256 = fromSha,
+                            patchName = patchName,
+                            patchDownloadUrl = patchUrl,
+                            patchSizeBytes = patchSize,
+                            patchSha256 = patchSha,
+                            targetApkSha256 = targetSha,
+                            targetApkSizeBytes = targetSize
+                        )
                     )
                 }
             }
-            null
+            Pair(targetSha, null)
         } catch (_: Exception) {
-            null
+            Pair("", null)
         }
     }
 
@@ -220,17 +287,20 @@ object AppUpdater {
         } else {
             "未知大小"
         }
+        val cachedApk = release.cachedApkFile
         val patch = release.matchedPatch
-        val sizeLine = if (patch != null) {
-            val patchMb = String.format("%.2f MB", patch.patchSizeBytes / (1024.0 * 1024.0))
-            val savedPct = if (release.sizeBytes > 0) {
-                (100 - (patch.patchSizeBytes * 100 / release.sizeBytes)).coerceIn(1, 99)
-            } else {
-                90
+        val sizeLine = when {
+            cachedApk != null -> "✅ 安装包已下载就绪（$fullMb），无需重复下载"
+            patch != null -> {
+                val patchMb = String.format("%.2f MB", patch.patchSizeBytes / (1024.0 * 1024.0))
+                val savedPct = if (release.sizeBytes > 0) {
+                    (100 - (patch.patchSizeBytes * 100 / release.sizeBytes)).coerceIn(1, 99)
+                } else {
+                    90
+                }
+                "⚡ 极速增量更新：仅需下载 $patchMb（整包 $fullMb，省流 $savedPct%）"
             }
-            "⚡ 极速增量更新：仅需下载 $patchMb（整包 $fullMb，省流 $savedPct%）"
-        } else {
-            "安装包大小：$fullMb"
+            else -> "安装包大小：$fullMb"
         }
 
         val message = buildString {
@@ -239,11 +309,21 @@ object AppUpdater {
             append(release.notes.trim())
         }
 
+        val positiveLabel = when {
+            cachedApk != null -> "直接安装"
+            patch != null -> "极速增量升级"
+            else -> "立即下载安装"
+        }
+
         MaterialAlertDialogBuilder(activity)
             .setTitle("发现新版本：${release.title}")
             .setMessage(message)
-            .setPositiveButton(if (patch != null) "极速增量升级" else "立即下载安装") { _, _ ->
-                startDownloadAndInstall(activity, release)
+            .setPositiveButton(positiveLabel) { _, _ ->
+                if (cachedApk != null && cachedApk.exists()) {
+                    installApk(activity, cachedApk)
+                } else {
+                    startDownloadAndInstall(activity, release)
+                }
             }
             .setNeutralButton("浏览器打开") { _, _ ->
                 try {

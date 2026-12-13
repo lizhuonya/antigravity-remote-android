@@ -443,6 +443,16 @@
         // 1. 脚本/样式标签
         if (skipTags[element.tagName]) return true;
 
+        // 1.5 图标字体连字保护（防止 <mat-icon>feedback</mat-icon> 等被汉化成“反馈”导致图标变歪字）
+        if (element.tagName === 'MAT-ICON') return true;
+        if (element.className && typeof element.className === 'string' &&
+            /(material-icons|material-symbols|google-symbols|mat-icon|codicon)/i.test(element.className)) {
+            return true;
+        }
+        if (element.closest && element.closest('mat-icon, .material-icons, .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .google-symbols')) {
+            return true;
+        }
+
         // 2. 输入框/富文本编辑器（绝对物理免疫）
         if (element.tagName === 'INPUT' || element.tagName === 'TEXTAREA' || element.isContentEditable) return true;
         if (element.getAttribute && (

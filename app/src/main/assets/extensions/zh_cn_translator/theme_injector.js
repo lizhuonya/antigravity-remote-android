@@ -269,56 +269,6 @@
   }
 
   /**
-   * 专项修复顶栏头像旁 .header-feedback-btn 汉化为「反馈」后被窄宽裁切/基线偏移成歪“反”字的问题
-   */
-  function fixHeaderFeedbackButton() {
-    if (!document.body) return;
-    const targets = new Set();
-    const byClass = document.body.querySelectorAll(".header-feedback-btn");
-    for (let i = 0; i < byClass.length; i++) targets.add(byClass[i]);
-
-    // 兜底查找顶栏（top < 72px）内文本为「反馈」的按钮
-    const btns = document.body.querySelectorAll("header button, ga-root button, button");
-    const limit = Math.min(btns.length, 40);
-    for (let i = 0; i < limit; i++) {
-      const b = btns[i];
-      const txt = (b.textContent || "").trim();
-      if (txt === "反馈" || txt === "Feedback") {
-        const rect = b.getBoundingClientRect();
-        if (rect.top >= 0 && rect.top < 72 && rect.width > 0) {
-          targets.add(b);
-        }
-      }
-    }
-
-    for (const btn of targets) {
-      btn.style.setProperty("display", "inline-flex", "important");
-      btn.style.setProperty("align-items", "center", "important");
-      btn.style.setProperty("justify-content", "center", "important");
-      btn.style.setProperty("width", "auto", "important");
-      btn.style.setProperty("min-width", "36px", "important");
-      btn.style.setProperty("height", "32px", "important");
-      btn.style.setProperty("padding", "0 8px", "important");
-      btn.style.setProperty("margin", "0 2px", "important");
-      btn.style.setProperty("line-height", "1", "important");
-      btn.style.setProperty("font-size", "13px", "important");
-      btn.style.setProperty("white-space", "nowrap", "important");
-      btn.style.setProperty("overflow", "visible", "important");
-      btn.style.setProperty("vertical-align", "middle", "important");
-
-      const spans = btn.querySelectorAll("span, div");
-      for (let j = 0; j < spans.length; j++) {
-        spans[j].style.setProperty("display", "inline-flex", "important");
-        spans[j].style.setProperty("align-items", "center", "important");
-        spans[j].style.setProperty("justify-content", "center", "important");
-        spans[j].style.setProperty("line-height", "1", "important");
-        spans[j].style.setProperty("white-space", "nowrap", "important");
-        spans[j].style.setProperty("overflow", "visible", "important");
-      }
-    }
-  }
-
-  /**
    * 专项美化底部输入栏（.surface-composer / .surface-composer-card）
    * 消除原版硬编码 4px/5px 双层外环阴影在切换主题后残留的粗黑框/亮白框
    */
@@ -499,9 +449,8 @@
           applyTokensToElement(scopes[i], tokens);
         }
 
-        // 第三层：输入栏专项美化 + 顶栏反馈按钮对齐 + 全站对比度安全网
+        // 第三层：输入栏专项美化 + 全站对比度安全网
         styleComposerElements(currentCfg);
-        fixHeaderFeedbackButton();
         enforceContrastSafetyNet(currentCfg);
       }
     } finally {

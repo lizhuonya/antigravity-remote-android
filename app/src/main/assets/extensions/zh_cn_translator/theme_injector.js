@@ -60,6 +60,10 @@
     if (/(^--(mat-sys-)?(primary|accent|link|ring)$|accent-color|focus-ring|brand-primary|theme-accent)/.test(n)) return "accent";
     if (/(on-surface-variant|muted-foreground|text-secondary|text-muted|fg-muted|fg-secondary|subtext|placeholder)/.test(n)) return "textSecondary";
     if (/(on-surface|on-background|foreground|text-primary|text-main|fg-primary|seed-fg|theme-fg)/.test(n)) return "textPrimary";
+    if (/(card-border|glass-border)/.test(n)) return "softBorder";
+    if (/(onyx-frame)/.test(n)) return "bg";
+    if (/(onyx-raised|^--glass$|^--card$)/.test(n)) return "surface";
+    if (/(onyx-well|^--muted$)/.test(n)) return "surfaceHigh";
     if (/(outline|border|divider|separator|stroke)/.test(n)) return "border";
     if (/(track|switch-bg|toggle-bg|segment-bg|pill-bg|control-bg)/.test(n)) return "controlTrack";
     if (/(container-highest|surface-highest|elevated-high|bg-highest|hover-bg)/.test(n)) return "surfaceHighest";
@@ -130,6 +134,8 @@
     const onAccent = cfg.onAccent || (isLight ? "#FFFFFF" : "#0D1B33");
     const accentContainer = cfg.accentContainer || surfaceHigh;
     const controlTrack = isLight ? "#DCE3EE" : surfaceHighest;
+    const softBorder = isLight ? "rgba(15, 23, 42, 0.09)" : "rgba(255, 255, 255, 0.10)";
+    const glassHighlight = isLight ? "rgba(255, 255, 255, 0.9)" : "rgba(255, 255, 255, 0.06)";
     const hoverOverlay = isLight ? "rgba(0, 0, 0, 0.06)" : "rgba(255, 255, 255, 0.08)";
     const seedMix = isLight ? "#000000" : "#FFFFFF";
 
@@ -167,8 +173,17 @@
       "--hover-overlay": hoverOverlay,
       "--background": bg,
       "--foreground": textPrimary,
+      "--muted": surfaceHigh,
       "--muted-foreground": textSecondary,
-      "--border": border,
+      "--border": softBorder,
+      "--card": surface,
+      "--card-border": softBorder,
+      "--onyx-frame": bg,
+      "--onyx-raised": surface,
+      "--onyx-well": surfaceHigh,
+      "--glass": surface,
+      "--glass-border": softBorder,
+      "--glass-highlight": glassHighlight,
 
       "--gm3-sys-color-background": bg,
       "--gm3-sys-color-surface": bg,
@@ -191,7 +206,8 @@
       accent,
       onAccent,
       accentContainer,
-      controlTrack
+      controlTrack,
+      softBorder
     };
     for (const [varName, role] of discoveredVarRoles.entries()) {
       if (!(varName in tokens) && roleValues[role]) {
@@ -232,6 +248,7 @@
         if (body.getAttribute("data-theme") === "dark") body.setAttribute("data-theme", "light");
       } else {
         if (!body.classList.contains("dark-theme")) body.classList.add("dark-theme");
+        if (!body.classList.contains("dark")) body.classList.add("dark");
         if (body.getAttribute("data-theme") === "light") body.setAttribute("data-theme", "dark");
       }
     }
@@ -248,6 +265,41 @@
           if (node.getAttribute("data-theme") === "light") node.setAttribute("data-theme", "dark");
         }
       }
+    }
+  }
+
+  /**
+   * 专项美化底部输入栏（.surface-composer / .surface-composer-card）
+   * 消除原版硬编码 4px/5px 双层外环阴影在切换主题后残留的粗黑框/亮白框
+   */
+  function styleComposerElements(cfg) {
+    if (!document.body) return;
+    const isLight = Boolean(cfg.isLight);
+    const surface = cfg.surface || (isLight ? "#FFFFFF" : "#142036");
+    const frameBg = isLight ? "rgba(15, 23, 42, 0.08)" : "rgba(255, 255, 255, 0.10)";
+    const outerShadow = isLight
+      ? "0 0 0 1px rgba(15, 23, 42, 0.08), 0 4px 16px -4px rgba(15, 23, 42, 0.06)"
+      : "0 0 0 1px rgba(255, 255, 255, 0.09), 0 8px 24px -8px rgba(0, 0, 0, 0.42)";
+    const cardShadow = isLight
+      ? "inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 1px 2px rgba(15, 23, 42, 0.03)"
+      : "inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 1px 3px rgba(0, 0, 0, 0.24)";
+
+    const composers = document.body.querySelectorAll(".surface-composer");
+    for (let i = 0; i < composers.length; i++) {
+      const el = composers[i];
+      el.style.setProperty("background-color", frameBg, "important");
+      el.style.setProperty("border", "none", "important");
+      el.style.setProperty("box-shadow", outerShadow, "important");
+      el.dataset.agyComposer = cfg.themeId;
+    }
+
+    const cards = document.body.querySelectorAll(".surface-composer-card");
+    for (let i = 0; i < cards.length; i++) {
+      const el = cards[i];
+      el.style.setProperty("background-color", surface, "important");
+      el.style.setProperty("border", "none", "important");
+      el.style.setProperty("box-shadow", cardShadow, "important");
+      el.dataset.agyComposer = cfg.themeId;
     }
   }
 
@@ -335,6 +387,9 @@
     for (let i = 0; i < boxLimit; i++) {
       const el = boxes[i];
       if (!el || !el.isConnected) continue;
+      if (el.classList && (el.classList.contains("surface-composer") || el.classList.contains("surface-composer-card"))) {
+        continue;
+      }
       const rect = el.getBoundingClientRect();
       if (rect.width < 40 || rect.height < 24) continue;
       // 仅检查可能带有硬编码暗底/亮底的容器（含输入区、分段栏、弹窗卡片）
@@ -394,7 +449,8 @@
           applyTokensToElement(scopes[i], tokens);
         }
 
-        // 第三层：全站对比度与遗漏控件安全网
+        // 第三层：输入栏专项美化 + 全站对比度安全网
+        styleComposerElements(currentCfg);
         enforceContrastSafetyNet(currentCfg);
       }
     } finally {

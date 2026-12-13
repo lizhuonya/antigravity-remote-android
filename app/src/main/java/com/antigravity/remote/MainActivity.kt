@@ -182,6 +182,7 @@ class MainActivity : AppCompatActivity() {
         setupBackNavigation()
 
         val runtime = getOrCreateRuntime()
+        applyActiveTheme(pushToWeb = false)
         TaskAlertNotifier.ensureChannel(this)
         runtime.webNotificationDelegate = object : WebNotificationDelegate {
             override fun onShowNotification(notification: WebNotification) {
@@ -891,6 +892,16 @@ class MainActivity : AppCompatActivity() {
         AppThemeManager.applyToWindow(this, palette)
         binding.rootContainer.setBackgroundColor(palette.windowBg)
         applyFontScale(prefs.fontScaleMode)
+        // 使用 GeckoView 引擎原生 preferredColorScheme 驱动网页官方深/浅色模式，零破坏性
+        sharedRuntime?.let { runtime ->
+            try {
+                runtime.settings.preferredColorScheme = if (palette.isLight) {
+                    GeckoRuntimeSettings.COLOR_SCHEME_LIGHT
+                } else {
+                    GeckoRuntimeSettings.COLOR_SCHEME_DARK
+                }
+            } catch (_: Exception) {}
+        }
         if (pushToWeb && ::translatorBridge.isInitialized) {
             translatorBridge.pushCurrentTheme()
         }

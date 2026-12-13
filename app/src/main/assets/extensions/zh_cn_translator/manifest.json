@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "Antigravity Remote ZH-CN Translator",
-  "version": "1.4.0",
-  "description": "Real-time Simplified Chinese UI localization for Antigravity Remote Control",
+  "version": "1.5.0",
+  "description": "Powered by Antigravity-YiJianHanHua v1.24.0 (23,216 curated Chinese entries)",
   "browser_specific_settings": {
     "gecko": {
       "id": "zh-cn-translator@antigravity.remote"
@@ -25,6 +25,8 @@
         "<all_urls>"
       ],
       "js": [
+        "zh_data.js",
+        "agy_engine.js",
         "content.js"
       ],
       "run_at": "document_start",

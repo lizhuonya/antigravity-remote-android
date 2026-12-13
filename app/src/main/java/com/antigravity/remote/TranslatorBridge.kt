@@ -47,9 +47,10 @@ class TranslatorBridge(
                                             if (message is JSONObject) {
                                                 val type = message.optString("type")
                                                 if (type == "STATS") {
+                                                    val dictSize = message.optInt("dictSize", 0)
                                                     val count = message.optInt("count", 0)
                                                     statusSummary = if (enabled) {
-                                                        "汉化生效中 · 已译 $count 处"
+                                                        if (dictSize > 0) "专业汉化 · ${dictSize}词条" else "汉化生效中 · $count"
                                                     } else {
                                                         "汉化已暂停"
                                                     }

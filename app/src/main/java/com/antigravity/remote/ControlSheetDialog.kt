@@ -16,6 +16,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 class ControlSheetDialog(
     private val context: Context,
     private val currentUrl: String,
+    private val statusBadgeText: String,
     private val prefs: AppPrefs,
     private val callbacks: Callbacks
 ) {
@@ -38,6 +39,7 @@ class ControlSheetDialog(
         dialog.setContentView(binding.root)
 
         binding.tvCurrentUrl.text = currentUrl
+        binding.tvKernelBadge.text = statusBadgeText
 
         // 初始化开关状态
         binding.switchZhCn.isChecked = prefs.zhCnEnabled

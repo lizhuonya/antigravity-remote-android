@@ -6,11 +6,15 @@ import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.WebExtension
 
 /**
- * 负责加载内置的网页实时汉化 WebExtension，并与之进行开关状态同步。
+ * 负责加载内置的网页实时汉化 WebExtension，并与之进行开关状态同步和状态诊断。
  */
 class TranslatorBridge(private var enabled: Boolean) {
     private var nativePort: WebExtension.Port? = null
     private var installed = false
+
+    @Volatile
+    var statusSummary: String = "汉化引擎初始化中"
+        private set
 
     fun install(runtime: GeckoRuntime, onReady: (() -> Unit)? = null) {
         if (installed) {
@@ -19,22 +23,37 @@ class TranslatorBridge(private var enabled: Boolean) {
             return
         }
 
+        // 使用 installBuiltIn 确保每次覆盖更新 APK 后都加载最新内置扩展，不沿用旧 Profile 缓存
         runtime.webExtensionController
-            .ensureBuiltIn(EXTENSION_LOCATION, EXTENSION_ID)
+            .installBuiltIn(EXTENSION_LOCATION)
             .accept(
                 { extension ->
                     installed = true
                     if (extension != null) {
+                        statusSummary = "汉化已挂载 v${extension.metaData.version}"
                         extension.setMessageDelegate(
                             object : WebExtension.MessageDelegate {
                                 override fun onConnect(port: WebExtension.Port) {
                                     nativePort = port
+                                    statusSummary = "汉化已连接"
                                     port.setDelegate(object : WebExtension.PortDelegate {
                                         override fun onPortMessage(
                                             message: Any,
                                             port: WebExtension.Port
                                         ) {
-                                            pushState(enabled)
+                                            if (message is JSONObject) {
+                                                val type = message.optString("type")
+                                                if (type == "STATS") {
+                                                    val count = message.optInt("count", 0)
+                                                    statusSummary = if (enabled) {
+                                                        "汉化生效中 · 已译 $count 处"
+                                                    } else {
+                                                        "汉化已暂停"
+                                                    }
+                                                } else if (type == "READY") {
+                                                    pushState(enabled)
+                                                }
+                                            }
                                         }
 
                                         override fun onDisconnect(port: WebExtension.Port) {
@@ -48,12 +67,16 @@ class TranslatorBridge(private var enabled: Boolean) {
                             },
                             NATIVE_APP_NAME
                         )
-                        Log.i(TAG, "Built-in ZH-CN translator extension installed")
+                        Log.i(TAG, "Built-in ZH-CN translator extension installed: ${extension.id}")
+                    } else {
+                        statusSummary = "汉化挂载返回空"
                     }
                     onReady?.invoke()
                 },
                 { error ->
                     installed = false
+                    val msg = error?.message ?: error?.javaClass?.simpleName ?: "未知错误"
+                    statusSummary = "汉化失败：$msg"
                     Log.e(TAG, "Failed to install ZH-CN translator extension", error)
                     onReady?.invoke()
                 }
@@ -62,6 +85,9 @@ class TranslatorBridge(private var enabled: Boolean) {
 
     fun setEnabled(newEnabled: Boolean) {
         enabled = newEnabled
+        if (!newEnabled) {
+            statusSummary = "汉化已暂停"
+        }
         pushState(newEnabled)
     }
 
@@ -81,7 +107,6 @@ class TranslatorBridge(private var enabled: Boolean) {
     companion object {
         private const val TAG = "TranslatorBridge"
         private const val EXTENSION_LOCATION = "resource://android/assets/extensions/zh_cn_translator/"
-        private const val EXTENSION_ID = "zh-cn-translator@antigravity.remote"
         private const val NATIVE_APP_NAME = "antigravity_translator"
     }
 }

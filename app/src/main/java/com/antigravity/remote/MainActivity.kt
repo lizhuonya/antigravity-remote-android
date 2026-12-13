@@ -494,6 +494,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         geckoSession.open(runtime)
+        runtime.webExtensionController.setTabActive(geckoSession, true)
         binding.geckoView.setSession(geckoSession)
     }
 
@@ -574,6 +575,7 @@ class MainActivity : AppCompatActivity() {
         ControlSheetDialog(
             context = this,
             currentUrl = currentUrl,
+            statusBadgeText = translatorBridge.statusSummary,
             prefs = prefs,
             callbacks = object : ControlSheetDialog.Callbacks {
                 override fun onBack() {

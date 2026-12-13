@@ -1,18 +1,14 @@
 (() => {
   "use strict";
 
-  // 绝不干扰 Google 账号登录/验证页面
+  // 绝不干扰 Google 账号登录/安全验证页面
   const host = (window.location && window.location.hostname) || "";
   if (
     host === "accounts.google.com" ||
     host === "myaccount.google.com" ||
-    host.endsWith(".googleusercontent.com")
+    host === "gds.google.com" ||
+    host === "accounts.youtube.com"
   ) {
-    return;
-  }
-
-  // 仅在 Antigravity 相关页面生效
-  if (!host.includes("antigravity")) {
     return;
   }
 
@@ -47,6 +43,11 @@
     "Devices": "设备",
     "Device": "设备",
     "Settings": "设置",
+    "General": "通用",
+    "Application": "应用程序",
+    "Shortcuts": "快捷键",
+    "Keyboard Shortcuts": "快捷键",
+    "Give Feedback": "提交反馈",
     "Preferences": "偏好设置",
     "Account": "账号",
     "Profile": "个人资料",
@@ -346,6 +347,20 @@
 
   let enabled = true;
   let scheduled = false;
+  let translatedCount = 0;
+  let lastReportedCount = -1;
+
+  function reportStats() {
+    if (translatedCount === lastReportedCount) return;
+    lastReportedCount = translatedCount;
+    if (typeof browser !== "undefined" && browser.runtime) {
+      browser.runtime.sendMessage({
+        type: "STATS",
+        count: translatedCount,
+        host: host
+      }).catch(() => {});
+    }
+  }
 
   function shouldSkipElement(el) {
     if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
@@ -403,6 +418,7 @@
       if (mapped && mapped !== current) {
         if (!originalTextMap.has(textNode)) {
           originalTextMap.set(textNode, current);
+          translatedCount++;
         }
         textNode.nodeValue = mapped;
       }
@@ -517,6 +533,7 @@
         activeShadowRoots.delete(sr);
       }
     }
+    reportStats();
   }
 
   function scheduleFullScan() {

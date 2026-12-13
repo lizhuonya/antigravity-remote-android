@@ -29,14 +29,20 @@ function connectNativeHost() {
     });
     nativePort.postMessage({ type: "READY" });
   } catch (e) {
-    // 忽略连接失败，默认开启汉化
+    // 忽略连接失败，content.js 默认开启汉化
   }
 }
 
 browser.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg && msg.type === "GET_STATE") {
+  if (!msg) return false;
+  if (msg.type === "GET_STATE") {
     sendResponse({ enabled: zhEnabled });
     return true;
+  }
+  if (msg.type === "STATS" && nativePort) {
+    try {
+      nativePort.postMessage(msg);
+    } catch (_) {}
   }
   return false;
 });

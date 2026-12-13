@@ -11,14 +11,14 @@
     return;
   }
 
-  // 清理早期版本遗留的脏样式
   try { localStorage.removeItem("agy_remote_theme_v1"); } catch (_) {}
 
-  const STORAGE_KEY = "agy_remote_theme_vars_v2";
+  const STORAGE_KEY = "agy_remote_theme_vars_v3";
   let currentCfg = null;
-  let discoveredVarRoles = new Map(); // varName -> role
+  let discoveredVarRoles = new Map();
   let lastSheetCount = -1;
   let scanTimer = null;
+  let isApplying = false;
 
   function loadCachedTheme() {
     try {
@@ -39,60 +39,80 @@
     } catch (_) {}
   }
 
+  function parseRgb(str) {
+    if (!str || str === "transparent" || str === "rgba(0, 0, 0, 0)") return null;
+    const m = str.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)/i);
+    if (!m) return null;
+    const a = m[4] !== undefined ? parseFloat(m[4]) : 1;
+    return { r: parseInt(m[1], 10), g: parseInt(m[2], 10), b: parseInt(m[3], 10), a };
+  }
+
   /**
-   * 扫描页面已加载的所有同源 CSS 样式表，提取自定义 --* 颜色变量并按语义角色分类。
-   * 只改语义变量，不碰 filter，不强改未知元素，保证零黑底黑字与零布局破坏。
+   * 扩展全量 CSS 变量语义分类器（涵盖 Material 3、Seed、Tailwind、输入框/分段控件/开关轨道等）
    */
   function classifyVarName(name) {
     const n = name.toLowerCase();
-    // 跳过语义状态色（红/绿/黄/橙/错误/成功/警告）与非颜色变量（字号/圆角/间距/阴影/动画）
-    if (/(error|danger|success|warn|green|red|yellow|orange|pink|purple|cyan|font|size|radius|space|gap|pad|margin|width|height|z-index|duration|ease|shadow|opacity|blur|line-height|weight|letter)/.test(n)) {
+    if (/(error|danger|success|warn|green|red|yellow|orange|pink|purple|cyan|font|size|radius|space|gap|pad|margin|width|height|z-index|duration|ease|shadow|opacity|blur|line-height|weight|letter|transition|delay|index|scale|icon-size)/.test(n)) {
       return null;
     }
     if (/(on-primary|on-accent|primary-foreground|accent-foreground)/.test(n)) return "onAccent";
-    if (/(primary-container|accent-container|secondary-container|selection|selected-bg)/.test(n)) return "accentContainer";
-    if (/(^--(mat-sys-)?(primary|accent|link|ring)$|accent-color|focus-ring|brand-primary)/.test(n)) return "accent";
+    if (/(primary-container|accent-container|secondary-container|selection|selected-bg|active-bg)/.test(n)) return "accentContainer";
+    if (/(^--(mat-sys-)?(primary|accent|link|ring)$|accent-color|focus-ring|brand-primary|theme-accent)/.test(n)) return "accent";
     if (/(on-surface-variant|muted-foreground|text-secondary|text-muted|fg-muted|fg-secondary|subtext|placeholder)/.test(n)) return "textSecondary";
-    if (/(on-surface|on-background|foreground|text-primary|text-main|fg-primary|seed-fg)/.test(n)) return "textPrimary";
+    if (/(on-surface|on-background|foreground|text-primary|text-main|fg-primary|seed-fg|theme-fg)/.test(n)) return "textPrimary";
     if (/(outline|border|divider|separator|stroke)/.test(n)) return "border";
+    if (/(track|switch-bg|toggle-bg|segment-bg|pill-bg|control-bg)/.test(n)) return "controlTrack";
     if (/(container-highest|surface-highest|elevated-high|bg-highest|hover-bg)/.test(n)) return "surfaceHighest";
-    if (/(container-high|surface-high|card-high|popover|modal|dialog|menu|input-bg|bg-tertiary)/.test(n)) return "surfaceHigh";
+    if (/(container-high|surface-high|card-high|popover|modal|dialog|menu|input-bg|composer|prompt-bg|bg-tertiary|well)/.test(n)) return "surfaceHigh";
     if (/(surface-container|surface-low|surface-variant|card|panel|sidebar|header|toolbar|input|bg-secondary|seed-bg|surface$)/.test(n)) return "surface";
-    if (/(background|bg-primary|bg-base|bg-main|canvas|page-bg|body-background)/.test(n)) return "bg";
+    if (/(background|bg-primary|bg-base|bg-main|canvas|page-bg|body-background|theme-bg)/.test(n)) return "bg";
     return null;
+  }
+
+  function scanElementInlineCustomProps(el) {
+    if (!el || !el.style || !el.style.length) return;
+    for (let i = 0; i < el.style.length; i++) {
+      const prop = el.style[i];
+      if (!prop || !prop.startsWith("--")) continue;
+      if (discoveredVarRoles.has(prop)) continue;
+      const role = classifyVarName(prop);
+      if (role) discoveredVarRoles.set(prop, role);
+    }
   }
 
   function discoverCssVariables() {
     const sheets = document.styleSheets;
-    if (!sheets || sheets.length === lastSheetCount) return;
-    lastSheetCount = sheets.length;
-
-    const visitRules = (rules) => {
-      if (!rules) return;
-      for (let i = 0; i < rules.length; i++) {
-        const rule = rules[i];
-        if (rule.cssRules && rule.cssRules.length) {
-          visitRules(rule.cssRules);
-        }
-        const style = rule.style;
-        if (!style || !style.length) continue;
-        for (let j = 0; j < style.length; j++) {
-          const prop = style[j];
-          if (!prop || !prop.startsWith("--")) continue;
-          if (discoveredVarRoles.has(prop)) continue;
-          const role = classifyVarName(prop);
-          if (role) {
-            discoveredVarRoles.set(prop, role);
+    if (sheets && sheets.length !== lastSheetCount) {
+      lastSheetCount = sheets.length;
+      const visitRules = (rules) => {
+        if (!rules) return;
+        for (let i = 0; i < rules.length; i++) {
+          const rule = rules[i];
+          if (rule.cssRules && rule.cssRules.length) visitRules(rule.cssRules);
+          const style = rule.style;
+          if (!style || !style.length) continue;
+          for (let j = 0; j < style.length; j++) {
+            const prop = style[j];
+            if (!prop || !prop.startsWith("--")) continue;
+            if (discoveredVarRoles.has(prop)) continue;
+            const role = classifyVarName(prop);
+            if (role) discoveredVarRoles.set(prop, role);
           }
         }
+      };
+      for (let s = 0; s < sheets.length; s++) {
+        try { visitRules(sheets[s].cssRules); } catch (_) {}
       }
-    };
+    }
 
-    for (let s = 0; s < sheets.length; s++) {
-      try {
-        visitRules(sheets[s].cssRules);
-      } catch (_) {
-        // 跨域样式表跳过
+    // 同步扫描 html/body/核心容器上由前端框架内联写入的自定义主题变量（如 #070708）
+    scanElementInlineCustomProps(document.documentElement);
+    scanElementInlineCustomProps(document.body);
+    if (document.body) {
+      const roots = document.body.querySelectorAll("ga-root, ga-remote-agents, [data-theme], [style*='--']");
+      const limit = Math.min(roots.length, 40);
+      for (let i = 0; i < limit; i++) {
+        scanElementInlineCustomProps(roots[i]);
       }
     }
   }
@@ -109,10 +129,10 @@
     const accent = cfg.accent || "#7AA8F8";
     const onAccent = cfg.onAccent || (isLight ? "#FFFFFF" : "#0D1B33");
     const accentContainer = cfg.accentContainer || surfaceHigh;
+    const controlTrack = isLight ? "#DCE3EE" : surfaceHighest;
     const hoverOverlay = isLight ? "rgba(0, 0, 0, 0.06)" : "rgba(255, 255, 255, 0.08)";
     const seedMix = isLight ? "#000000" : "#FFFFFF";
 
-    // 1. 实锤探测到的 Antigravity 官方 Material 3 + Seed + GM3 变量精确映射
     const tokens = {
       "--mat-sys-background": bg,
       "--mat-sys-on-background": textPrimary,
@@ -140,7 +160,6 @@
       "--mat-sys-link": accent,
       "--mat-sys-link-hover": accent,
 
-      // ga-root 外壳与顶栏变量
       "--body-background": bg,
       "--seed-bg": surface,
       "--seed-fg": textPrimary,
@@ -151,7 +170,6 @@
       "--muted-foreground": textSecondary,
       "--border": border,
 
-      // Google Account Bar (GM3)
       "--gm3-sys-color-background": bg,
       "--gm3-sys-color-surface": bg,
       "--gm3-sys-color-surface-container": surface,
@@ -162,7 +180,6 @@
       "--gm3-sys-color-primary": accent
     };
 
-    // 2. 将动态发现的对话子视图 --* 语义变量也按角色写入映射表
     const roleValues = {
       bg,
       surface,
@@ -173,50 +190,215 @@
       textSecondary,
       accent,
       onAccent,
-      accentContainer
+      accentContainer,
+      controlTrack
     };
     for (const [varName, role] of discoveredVarRoles.entries()) {
       if (!(varName in tokens) && roleValues[role]) {
         tokens[varName] = roleValues[role];
       }
     }
-
     return tokens;
   }
 
   function applyTokensToElement(el, tokens) {
     if (!el || !el.style) return;
     for (const [k, v] of Object.entries(tokens)) {
-      el.style.setProperty(k, v, "important");
+      if (el.style.getPropertyValue(k) !== v) {
+        el.style.setProperty(k, v, "important");
+      }
+    }
+  }
+
+  /**
+   * 第一层：纯本地同步深浅色类名（绝不触发云端设置同步），解决 .dark-theme 下组件强行变黑的问题
+   */
+  function syncLocalThemeClasses(isLight) {
+    const html = document.documentElement;
+    const body = document.body;
+    if (html) {
+      if (isLight) {
+        if (html.classList.contains("dark")) html.classList.remove("dark");
+        if (html.classList.contains("dark-theme")) html.classList.remove("dark-theme");
+        if (html.getAttribute("data-theme") === "dark") html.setAttribute("data-theme", "light");
+      } else {
+        if (html.getAttribute("data-theme") === "light") html.setAttribute("data-theme", "dark");
+      }
+    }
+    if (body) {
+      if (isLight) {
+        if (body.classList.contains("dark-theme")) body.classList.remove("dark-theme");
+        if (body.classList.contains("dark")) body.classList.remove("dark");
+        if (body.getAttribute("data-theme") === "dark") body.setAttribute("data-theme", "light");
+      } else {
+        if (!body.classList.contains("dark-theme")) body.classList.add("dark-theme");
+        if (body.getAttribute("data-theme") === "light") body.setAttribute("data-theme", "dark");
+      }
+    }
+    if (body) {
+      const themedNodes = body.querySelectorAll("[data-theme], .dark-theme, .dark");
+      const limit = Math.min(themedNodes.length, 60);
+      for (let i = 0; i < limit; i++) {
+        const node = themedNodes[i];
+        if (isLight) {
+          if (node.classList.contains("dark-theme")) node.classList.remove("dark-theme");
+          if (node.classList.contains("dark")) node.classList.remove("dark");
+          if (node.getAttribute("data-theme") === "dark") node.setAttribute("data-theme", "light");
+        } else {
+          if (node.getAttribute("data-theme") === "light") node.setAttribute("data-theme", "dark");
+        }
+      }
+    }
+  }
+
+  /**
+   * 第三层：全站对比度安全网
+   * 自动修正全站仍残留硬编码深黑底（浅纸模式下）或隐身开关轨道/高反差违和背景的控件
+   */
+  function enforceContrastSafetyNet(cfg) {
+    if (!document.body) return;
+    const isLight = Boolean(cfg.isLight);
+    const surface = cfg.surface || (isLight ? "#FFFFFF" : "#142036");
+    const surfaceHigh = cfg.surfaceHigh || (isLight ? "#EAEFF6" : "#1C2942");
+    const border = cfg.border || (isLight ? "#D8E0EC" : "#273A59");
+    const textPrimary = cfg.textPrimary || (isLight ? "#18202B" : "#EEF3FA");
+    const controlTrack = isLight ? "#D2DBE8" : surfaceHigh;
+
+    // 清理之前打过的修复标记（切主题时重新评估）
+    const prevFixed = document.body.querySelectorAll("[data-agy-fix]");
+    for (const el of prevFixed) {
+      if (el.dataset.agyFixTheme !== cfg.themeId) {
+        el.style.removeProperty("background-color");
+        el.style.removeProperty("border-color");
+        el.style.removeProperty("color");
+        delete el.dataset.agyFix;
+        delete el.dataset.agyFixTheme;
+      }
+    }
+
+    // 1. 专项巡检：所有开关（Toggle Switch）、分段控件、底部输入框容器
+    const controls = document.body.querySelectorAll(
+      "[role='switch'], [role='radiogroup'], [role='tablist'], [role='textbox'], form, textarea, [contenteditable='true'], button, [role='button']"
+    );
+    const ctrlLimit = Math.min(controls.length, 400);
+    for (let i = 0; i < ctrlLimit; i++) {
+      const el = controls[i];
+      if (!el || !el.isConnected) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 12 || rect.height < 12) continue;
+
+      const cs = window.getComputedStyle(el);
+      const bgRgb = parseRgb(cs.backgroundColor);
+
+      // 浅纸模式下：修复 Toggle Switch 轨道白底隐身问题
+      if (isLight && el.getAttribute("role") === "switch") {
+        const checked = el.getAttribute("aria-checked") === "true";
+        if (!checked && (!bgRgb || bgRgb.a < 0.35 || (bgRgb.r > 235 && bgRgb.g > 235 && bgRgb.b > 235))) {
+          el.style.setProperty("background-color", controlTrack, "important");
+          el.style.setProperty("border-color", border, "important");
+          el.dataset.agyFix = "switch";
+          el.dataset.agyFixTheme = cfg.themeId;
+        }
+        continue;
+      }
+
+      if (!bgRgb || bgRgb.a < 0.75) continue;
+      const maxC = Math.max(bgRgb.r, bgRgb.g, bgRgb.b);
+      const minC = Math.min(bgRgb.r, bgRgb.g, bgRgb.b);
+      const chroma = maxC - minC;
+      const avg = (bgRgb.r + bgRgb.g + bgRgb.b) / 3;
+
+      // 跳过彩色主按钮（如蓝色升级/发送按钮）
+      if (chroma > 28) continue;
+
+      if (isLight && avg < 62) {
+        // 浅纸模式下出现硬编码纯黑/极深灰控件（如分段开关轨道、输入框外框、深色胶囊按钮）
+        const isSmallPill = rect.height <= 46 && rect.width <= 180;
+        el.style.setProperty("background-color", isSmallPill ? surfaceHigh : surface, "important");
+        el.style.setProperty("border-color", border, "important");
+        el.style.setProperty("color", textPrimary, "important");
+        el.dataset.agyFix = "light-ctrl";
+        el.dataset.agyFixTheme = cfg.themeId;
+      } else if (!isLight && avg > 225) {
+        // 深色模式下出现硬编码纯白背景控件
+        el.style.setProperty("background-color", surfaceHigh, "important");
+        el.style.setProperty("border-color", border, "important");
+        el.style.setProperty("color", textPrimary, "important");
+        el.dataset.agyFix = "dark-ctrl";
+        el.dataset.agyFixTheme = cfg.themeId;
+      }
+    }
+
+    // 2. 巡检输入框父级圆角容器 & 分段开关容器（往往是包着 textarea 或 button 的 div）
+    const boxes = document.body.querySelectorAll("div, section");
+    const boxLimit = Math.min(boxes.length, 500);
+    for (let i = 0; i < boxLimit; i++) {
+      const el = boxes[i];
+      if (!el || !el.isConnected) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 40 || rect.height < 24) continue;
+      // 仅检查可能带有硬编码暗底/亮底的容器（含输入区、分段栏、弹窗卡片）
+      const cs = window.getComputedStyle(el);
+      const bgRgb = parseRgb(cs.backgroundColor);
+      if (!bgRgb || bgRgb.a < 0.75) continue;
+      const maxC = Math.max(bgRgb.r, bgRgb.g, bgRgb.b);
+      const minC = Math.min(bgRgb.r, bgRgb.g, bgRgb.b);
+      if (maxC - minC > 26) continue;
+      const avg = (bgRgb.r + bgRgb.g + bgRgb.b) / 3;
+
+      if (isLight && avg < 58) {
+        const isPillTrack = rect.height <= 52 && rect.width <= 240;
+        el.style.setProperty("background-color", isPillTrack ? controlTrack : surface, "important");
+        el.style.setProperty("border-color", border, "important");
+        el.dataset.agyFix = "light-box";
+        el.dataset.agyFixTheme = cfg.themeId;
+      } else if (!isLight && avg > 228) {
+        el.style.setProperty("background-color", surface, "important");
+        el.style.setProperty("border-color", border, "important");
+        el.dataset.agyFix = "dark-box";
+        el.dataset.agyFixTheme = cfg.themeId;
+      }
     }
   }
 
   function applyThemeNow() {
-    if (!currentCfg) return;
+    if (!currentCfg || isApplying) return;
     const html = document.documentElement;
     if (!html) return;
 
-    discoverCssVariables();
-    const isLight = Boolean(currentCfg.isLight);
-    const scheme = isLight ? "light" : "dark";
-    const tokens = buildSemanticTokenMap(currentCfg);
+    isApplying = true;
+    try {
+      const isLight = Boolean(currentCfg.isLight);
+      const scheme = isLight ? "light" : "dark";
 
-    // 清除任何残留滤镜
-    html.style.removeProperty("filter");
-    html.style.setProperty("color-scheme", scheme, "important");
-    applyTokensToElement(html, tokens);
+      // 第一层：同步本地深浅色类名
+      syncLocalThemeClasses(isLight);
 
-    if (document.body) {
-      document.body.style.setProperty("color-scheme", scheme, "important");
-      document.body.style.setProperty("background-color", tokens["--mat-sys-background"], "important");
-      document.body.style.setProperty("color", tokens["--mat-sys-on-surface"], "important");
-      applyTokensToElement(document.body, tokens);
+      // 第二层：全量语义 CSS 变量映射
+      discoverCssVariables();
+      const tokens = buildSemanticTokenMap(currentCfg);
 
-      // 外壳核心节点（ga-root / .app-brand / ga-remote-agents / 对话根容器）同步注入变量，确保覆盖组件级局部变量
-      const scopes = document.body.querySelectorAll("ga-root, .app-brand, ga-remote-agents, #gb, [data-theme], [class*='theme']");
-      for (const node of scopes) {
-        applyTokensToElement(node, tokens);
+      html.style.removeProperty("filter");
+      html.style.setProperty("color-scheme", scheme, "important");
+      applyTokensToElement(html, tokens);
+
+      if (document.body) {
+        document.body.style.setProperty("color-scheme", scheme, "important");
+        document.body.style.setProperty("background-color", tokens["--mat-sys-background"], "important");
+        document.body.style.setProperty("color", tokens["--mat-sys-on-surface"], "important");
+        applyTokensToElement(document.body, tokens);
+
+        const scopes = document.body.querySelectorAll("ga-root, .app-brand, ga-remote-agents, #gb, [data-theme], [style*='--']");
+        const limit = Math.min(scopes.length, 60);
+        for (let i = 0; i < limit; i++) {
+          applyTokensToElement(scopes[i], tokens);
+        }
+
+        // 第三层：全站对比度与遗漏控件安全网
+        enforceContrastSafetyNet(currentCfg);
       }
+    } finally {
+      isApplying = false;
     }
   }
 
@@ -233,9 +415,9 @@
     currentCfg = cfg;
     saveCachedTheme(cfg);
     try { applyThemeNow(); } catch (_) {}
-    scheduleApply(200);
-    setTimeout(() => { try { applyThemeNow(); } catch (_) {} }, 800);
-    setTimeout(() => { try { applyThemeNow(); } catch (_) {} }, 2000);
+    scheduleApply(160);
+    setTimeout(() => { try { applyThemeNow(); } catch (_) {} }, 700);
+    setTimeout(() => { try { applyThemeNow(); } catch (_) {} }, 1800);
   }
 
   function startObserver() {
@@ -244,19 +426,26 @@
       return;
     }
     try { applyThemeNow(); } catch (_) {}
+
     const mo = new MutationObserver(() => {
-      if (currentCfg) scheduleApply(220);
+      if (currentCfg && !isApplying) scheduleApply(150);
     });
-    mo.observe(document.body, { childList: true, subtree: true });
-    if (document.head) {
-      const headMo = new MutationObserver(() => {
-        if (currentCfg) scheduleApply(150);
-      });
-      headMo.observe(document.head, { childList: true });
-    }
+    mo.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["class", "data-theme"]
+    });
+
+    const htmlMo = new MutationObserver(() => {
+      if (currentCfg && !isApplying) scheduleApply(100);
+    });
+    htmlMo.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "data-theme"]
+    });
   }
 
-  // 首屏 0ms 从 localStorage 恢复
   const cached = loadCachedTheme();
   if (cached) {
     currentCfg = cached;

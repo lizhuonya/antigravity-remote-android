@@ -111,9 +111,9 @@ object AppThemeManager {
                 textPrimary = Color.parseColor("#EEF3FA"),
                 textSecondary = Color.parseColor("#8D9BB0"),
                 divider = Color.parseColor("#242F40"),
-                webBgHex = "#0D1118",
-                webSurfaceHex = "#151C28",
-                webBorderHex = "#253143",
+                webBgHex = "#0B1322",
+                webSurfaceHex = "#142036",
+                webBorderHex = "#273A59",
                 webAccentHex = "#7AA8F8"
             )
         }
@@ -138,9 +138,9 @@ object AppThemeManager {
         val accent = ColorUtils.HSLToColor(floatArrayOf(hue, accentSat, accentLight))
         val onAccent = ColorUtils.HSLToColor(floatArrayOf(hue, 0.35f, 0.14f))
 
-        val neutralSat = (accentSat * 0.24f).coerceAtMost(0.18f)
-        val windowBg = ColorUtils.HSLToColor(floatArrayOf(hue, neutralSat, 0.065f))
-        val sheetBase = ColorUtils.HSLToColor(floatArrayOf(hue, neutralSat, 0.105f))
+        val neutralSat = (accentSat * 0.36f).coerceIn(0.14f, 0.28f)
+        val windowBg = ColorUtils.HSLToColor(floatArrayOf(hue, neutralSat, 0.08f))
+        val sheetBase = ColorUtils.HSLToColor(floatArrayOf(hue, neutralSat, 0.135f))
         val cardBase = ColorUtils.HSLToColor(floatArrayOf(hue, neutralSat, 0.145f))
         val stroke = ColorUtils.HSLToColor(floatArrayOf(hue, neutralSat * 1.2f, 0.22f))
         val pillBg = ColorUtils.HSLToColor(floatArrayOf(hue, neutralSat, 0.165f))

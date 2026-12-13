@@ -29,6 +29,7 @@ class ControlSheetDialog(
         fun onKeepAliveToggled(enabled: Boolean)
         fun onTaskAlertToggled(enabled: Boolean)
         fun onTestTaskAlert()
+        fun onRequestBatteryWhitelist()
         fun onDesktopModeToggled(enabled: Boolean)
         fun onKeepScreenOnToggled(enabled: Boolean)
         fun onToggleFabVisibility()
@@ -95,6 +96,11 @@ class ControlSheetDialog(
 
         binding.btnTestAlert.setOnClickListener {
             callbacks.onTestTaskAlert()
+        }
+
+        binding.btnBatteryOptimize.setOnClickListener {
+            dialog.dismiss()
+            callbacks.onRequestBatteryWhitelist()
         }
 
         binding.switchDesktopMode.setOnCheckedChangeListener { _, isChecked ->

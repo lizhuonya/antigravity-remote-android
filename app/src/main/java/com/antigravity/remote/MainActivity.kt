@@ -8,7 +8,9 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -50,6 +52,8 @@ class MainActivity : AppCompatActivity() {
     private var currentUrl: String = AppPrefs.DEFAULT_URL
     private var canGoBack: Boolean = false
     private var lastBackPressTime: Long = 0L
+    @Volatile
+    private var sessionNeedsRecovery: Boolean = false
 
     // 待回调的网页文件上传请求
     private var pendingFilePrompt: PromptDelegate.FilePrompt? = null
@@ -228,11 +232,49 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         isAppInForeground = true
+        if (::geckoSession.isInitialized) {
+            if (!geckoSession.isOpen || sessionNeedsRecovery) {
+                recoverGeckoSession(showToast = false)
+            } else {
+                geckoSession.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+                geckoSession.setActive(true)
+                binding.geckoView.requestLayout()
+            }
+        }
     }
 
     override fun onPause() {
         super.onPause()
         isAppInForeground = false
+        // 保持后台渲染与长连接活跃，确保切到别的软件时能持续监测任务完成并弹出声音通知
+        if (::geckoSession.isInitialized && (prefs.keepAliveEnabled || prefs.taskAlertEnabled)) {
+            geckoSession.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+            geckoSession.setActive(true)
+        }
+    }
+
+    private fun recoverGeckoSession(showToast: Boolean) {
+        sessionNeedsRecovery = false
+        val runtime = getOrCreateRuntime()
+        val targetUrl = currentUrl.ifBlank { prefs.lastUrl.ifBlank { AppPrefs.DEFAULT_URL } }
+        try {
+            if (!geckoSession.isOpen) {
+                geckoSession.open(runtime)
+            }
+            geckoSession.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+            geckoSession.setActive(true)
+            runtime.webExtensionController.setTabActive(geckoSession, true)
+            binding.geckoView.releaseSession()
+            binding.geckoView.setSession(geckoSession)
+            geckoSession.loadUri(targetUrl)
+            if (showToast && isAppInForeground) {
+                Toast.makeText(this, "后台连接已被系统回收，已自动恢复页面", Toast.LENGTH_SHORT).show()
+            }
+        } catch (_: Exception) {
+            // 极端情况下重建全新 Session
+            setupGeckoSession(runtime)
+            geckoSession.loadUri(targetUrl)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -382,6 +424,21 @@ class MainActivity : AppCompatActivity() {
                         this@MainActivity,
                         "当前页面：$cleanTitle"
                     )
+                }
+            }
+
+            override fun onKill(session: GeckoSession) {
+                // Android 回收了 GeckoView 渲染子进程：自动标记并立即恢复，防止切回后永久黑屏
+                sessionNeedsRecovery = true
+                runOnUiThread {
+                    recoverGeckoSession(showToast = true)
+                }
+            }
+
+            override fun onCrash(session: GeckoSession) {
+                sessionNeedsRecovery = true
+                runOnUiThread {
+                    recoverGeckoSession(showToast = true)
                 }
             }
         }
@@ -536,6 +593,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         geckoSession.open(runtime)
+        geckoSession.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+        geckoSession.setActive(true)
         runtime.webExtensionController.setTabActive(geckoSession, true)
         binding.geckoView.setSession(geckoSession)
     }
@@ -685,6 +744,10 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
 
+                override fun onRequestBatteryWhitelist() {
+                    requestIgnoreBatteryOptimizations()
+                }
+
                 override fun onDesktopModeToggled(enabled: Boolean) {
                     geckoSession.settings.userAgentMode = if (enabled) {
                         GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
@@ -752,6 +815,27 @@ class MainActivity : AppCompatActivity() {
         }
         if (prefs.keepAliveEnabled) {
             RemoteKeepAliveService.start(this)
+        }
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun requestIgnoreBatteryOptimizations() {
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        if (pm.isIgnoringBatteryOptimizations(packageName)) {
+            Toast.makeText(this, "已开启后台无限制，无需重复设置", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (_: Exception) {
+                Toast.makeText(this, "请在系统设置中将本应用省电策略设为「无限制」", Toast.LENGTH_LONG).show()
+            }
         }
     }
 

@@ -1,8 +1,8 @@
 (() => {
   "use strict";
 
-  if (window.top !== window.self) return;
-
+  // 注意：不可写 window.top !== window.self return！
+  // antigravity.google.com/remote 的实际对话区运行在嵌套 iframe 中，必须在 all_frames 下工作
   const host = (window.location && window.location.hostname) || "";
   if (
     host === "accounts.google.com" ||
@@ -43,20 +43,48 @@
   }
 
   function getBackButton() {
-    return (
+    const exact =
       findVisible("button[data-testid='mobile-back-stack-back']") ||
       findVisible("button[data-testid='titlebar-custom-back-button']") ||
-      findVisible("button[data-testid='mobile-back-to-home']")
-    );
+      findVisible("button[data-testid='mobile-back-to-home']");
+    if (exact) return exact;
+
+    // 兜底：识别移动端顶栏左上角的返回按钮（aria-label 含 back/home/返回，或位置在左上角 0..90px）
+    if (!document.body) return null;
+    const btns = document.body.querySelectorAll("header button, [data-testid='mobile-title-bar'] button, button");
+    const limit = Math.min(btns.length, 40);
+    for (let i = 0; i < limit; i++) {
+      const btn = btns[i];
+      if (!isElementVisible(btn)) continue;
+      const rect = btn.getBoundingClientRect();
+      if (rect.top > 96 || rect.left > 72 || rect.width > 72 || rect.height > 72) continue;
+      const aria = (btn.getAttribute("aria-label") || btn.getAttribute("title") || "").trim();
+      const txt = (btn.textContent || "").trim();
+      if (/(back|home|返回|首页)/i.test(aria) || /arrow_back/i.test(txt)) {
+        return btn;
+      }
+      // 左上角仅有图标的第一个小按钮（且不是头像/菜单）
+      if (rect.left <= 36 && rect.top <= 72 && btn.querySelector("svg") && !aria.toLowerCase().includes("account")) {
+        return btn;
+      }
+    }
+    return null;
   }
 
   function isHomeListView() {
+    if (getBackButton()) return false;
     const sidebar = findVisible("div[data-testid='conversation-list-sidebar']");
-    if (!sidebar) return false;
-    // 移动端全屏首页列表没有 mobile-back-to-home；若在桌面宽屏分栏模式下则不触发切页手势
-    const rect = sidebar.getBoundingClientRect();
-    if (rect.width < window.innerWidth * 0.72) return false;
-    return !findVisible("button[data-testid='mobile-back-to-home']");
+    if (sidebar) {
+      const rect = sidebar.getBoundingClientRect();
+      if (rect.width >= window.innerWidth * 0.65) return true;
+    }
+    // 兜底：存在可见对话行且没有返回按钮，即处于列表页
+    const row = findVisible("[data-testid='conversation-row-sidebar'], .agy-sidebar-row");
+    if (row) {
+      const rect = row.getBoundingClientRect();
+      if (rect.width >= window.innerWidth * 0.55) return true;
+    }
+    return false;
   }
 
   function extractCascadeIdFromUrl(url) {
@@ -193,16 +221,16 @@
   function hasHorizontallyScrollableAncestor(target, dx) {
     let el = target;
     let depth = 0;
-    while (el && el !== document.body && el !== document.documentElement && depth < 14) {
+    while (el && el !== document.body && el !== document.documentElement && depth < 12) {
       if (el.nodeType === Node.ELEMENT_NODE) {
+        const tag = el.tagName;
         const overflowX = window.getComputedStyle(el).overflowX;
-        if (
-          (overflowX === "auto" || overflowX === "scroll" || el.tagName === "PRE" || el.tagName === "TABLE") &&
-          el.scrollWidth > el.clientWidth + 6
-        ) {
-          // 右滑 (dx > 0) 需要容器 scrollLeft > 0 才算还能滚；左滑 (dx < 0) 需要还能向右滚
-          if (dx > 0 && el.scrollLeft > 2) return true;
-          if (dx < 0 && el.scrollLeft + el.clientWidth < el.scrollWidth - 2) return true;
+        const isCodeOrTable = tag === "PRE" || tag === "TABLE" || tag === "CODE";
+        const isExplicitScroll = overflowX === "auto" || overflowX === "scroll";
+        // 仅避开明确可横向滚动且真实超出 >=16px 的局部容器（如代码块、表格）
+        if ((isCodeOrTable || isExplicitScroll) && el.scrollWidth > el.clientWidth + 16) {
+          if (dx > 0 && el.scrollLeft > 4) return true;
+          if (dx < 0 && el.scrollLeft + el.clientWidth < el.scrollWidth - 4) return true;
         }
       }
       el = el.parentElement;
@@ -280,9 +308,9 @@
   }
 
   // ==================== 触摸手势状态机 ====================
-  const EDGE_SAFE_PX = 24;
-  const LOCK_MIN_PX = 16;
-  const TRIGGER_PX = 76;
+  const EDGE_SAFE_PX = 20;
+  const LOCK_MIN_PX = 14;
+  const TRIGGER_PX = 68;
 
   let tracking = false;
   let directionLocked = ""; // "" | "horizontal" | "vertical"
@@ -301,7 +329,7 @@
     hidePill();
   }
 
-  document.addEventListener(
+  window.addEventListener(
     "touchstart",
     (ev) => {
       if (!ev.touches || ev.touches.length !== 1) {
@@ -326,7 +354,7 @@
     { passive: true, capture: true }
   );
 
-  document.addEventListener(
+  window.addEventListener(
     "touchmove",
     (ev) => {
       if (!tracking || !ev.touches || ev.touches.length !== 1) return;
@@ -386,7 +414,7 @@
     { passive: true, capture: true }
   );
 
-  document.addEventListener(
+  window.addEventListener(
     "touchend",
     () => {
       if (!tracking) return;
@@ -405,5 +433,5 @@
     { passive: true, capture: true }
   );
 
-  document.addEventListener("touchcancel", resetTouch, { passive: true, capture: true });
+  window.addEventListener("touchcancel", resetTouch, { passive: true, capture: true });
 })();

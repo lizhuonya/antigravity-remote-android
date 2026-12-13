@@ -368,13 +368,9 @@ class MainActivity : AppCompatActivity() {
     private fun setupGeckoSession(runtime: GeckoRuntime) {
         val sessionSettings = GeckoSessionSettings.Builder()
             .usePrivateMode(false)
-            .userAgentMode(
-                if (prefs.desktopMode) {
-                    GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
-                } else {
-                    GeckoSessionSettings.USER_AGENT_MODE_MOBILE
-                }
-            )
+            // 使用桌面 UA + 移动端 1:1 视口：让 Antigravity 启用 SplitView 双栏常驻挂载架构，
+            // 配合前端浮动抽屉实现“对话 ↔ 项目/对话列表”0ms 零卸载无缝侧滑切换
+            .userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_DESKTOP)
             .viewportMode(
                 if (prefs.desktopMode) {
                     GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
@@ -794,11 +790,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 override fun onDesktopModeToggled(enabled: Boolean) {
-                    geckoSession.settings.userAgentMode = if (enabled) {
-                        GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
-                    } else {
-                        GeckoSessionSettings.USER_AGENT_MODE_MOBILE
-                    }
+                    geckoSession.settings.userAgentMode = GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
                     geckoSession.settings.viewportMode = if (enabled) {
                         GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
                     } else {

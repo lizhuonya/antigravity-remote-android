@@ -186,13 +186,37 @@ object AppThemeManager {
             FONT_COMFORTABLE -> 17
             else -> 15.5
         }
+        val surfaceHighHex = when (palette.id) {
+            THEME_AMOLED -> "#161A21"
+            THEME_LIGHT -> "#EAEFF6"
+            THEME_WALLPAPER -> colorToHex(palette.pillBg)
+            else -> "#1C2942"
+        }
+        val surfaceHighestHex = when (palette.id) {
+            THEME_AMOLED -> "#1E242D"
+            THEME_LIGHT -> "#DFE6F0"
+            THEME_WALLPAPER -> colorToHex(palette.pillSelectedBg)
+            else -> "#243452"
+        }
+        val accentContainerHex = when (palette.id) {
+            THEME_AMOLED -> "#13363C"
+            THEME_LIGHT -> "#D6E4F8"
+            THEME_WALLPAPER -> colorToHex(palette.pillSelectedBg)
+            else -> "#1C355E"
+        }
         return JSONObject().apply {
             put("themeId", palette.id)
             put("isLight", palette.isLight)
             put("bg", palette.webBgHex)
             put("surface", palette.webSurfaceHex)
+            put("surfaceHigh", surfaceHighHex)
+            put("surfaceHighest", surfaceHighestHex)
             put("border", palette.webBorderHex)
+            put("textPrimary", colorToHex(palette.textPrimary))
+            put("textSecondary", colorToHex(palette.textSecondary))
             put("accent", palette.webAccentHex)
+            put("onAccent", colorToHex(palette.onAccent))
+            put("accentContainer", accentContainerHex)
             put("fontScaleMode", fontScaleMode)
             put("fontSizePx", fontSizePx)
         }

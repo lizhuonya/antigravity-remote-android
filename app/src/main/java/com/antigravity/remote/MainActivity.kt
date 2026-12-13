@@ -176,6 +176,7 @@ class MainActivity : AppCompatActivity() {
 
         prefs = AppPrefs(this)
         setupEdgeToEdge()
+        applyActiveTheme(pushToWeb = false)
         applyScreenOnFlag(prefs.keepScreenOn)
         setupFloatingButton()
         setupBackNavigation()
@@ -245,6 +246,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         isAppInForeground = true
+        applyActiveTheme(pushToWeb = ::translatorBridge.isInitialized)
         if (::geckoSession.isInitialized) {
             if (!geckoSession.isOpen || sessionNeedsRecovery) {
                 recoverGeckoSession(showToast = false)
@@ -715,6 +717,16 @@ class MainActivity : AppCompatActivity() {
                     geckoSession.loadUri(url)
                 }
 
+                override fun onThemeChanged(themeId: String) {
+                    applyActiveTheme(pushToWeb = true)
+                }
+
+                override fun onFontScaleChanged(fontScaleMode: String) {
+                    if (::translatorBridge.isInitialized) {
+                        translatorBridge.pushCurrentTheme()
+                    }
+                }
+
                 override fun onZhCnToggled(enabled: Boolean) {
                     translatorBridge.setEnabled(enabled)
                     Toast.makeText(
@@ -857,6 +869,15 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Exception) {
                 Toast.makeText(this, "请在系统设置中将本应用省电策略设为「无限制」", Toast.LENGTH_LONG).show()
             }
+        }
+    }
+
+    private fun applyActiveTheme(pushToWeb: Boolean) {
+        val palette = AppThemeManager.resolve(this, prefs.themeId)
+        AppThemeManager.applyToWindow(this, palette)
+        binding.rootContainer.setBackgroundColor(palette.windowBg)
+        if (pushToWeb && ::translatorBridge.isInitialized) {
+            translatorBridge.pushCurrentTheme()
         }
     }
 

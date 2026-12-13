@@ -2,6 +2,7 @@ let zhEnabled = true;
 let nativePort = null;
 let hotDictVersion = "";
 let hotDictData = null;
+let currentTheme = null;
 
 // 在扩展独立后台上下文中维护完成防抖计时器，不受网页切后台定时器节流影响
 let completionTimer = null;
@@ -33,6 +34,14 @@ function broadcastHotDict() {
     type: "HOT_DICT_UPDATE",
     version: hotDictVersion,
     data: hotDictData
+  });
+}
+
+function broadcastTheme() {
+  if (!currentTheme) return;
+  broadcastMessage({
+    type: "THEME_UPDATE",
+    theme: currentTheme
   });
 }
 
@@ -70,10 +79,13 @@ function scheduleCompletionCheck(delayMs) {
 
 function loadStoredHotDict() {
   if (!browser.storage || !browser.storage.local) return Promise.resolve();
-  return browser.storage.local.get(["hotDictVersion", "hotDictData"]).then((res) => {
+  return browser.storage.local.get(["hotDictVersion", "hotDictData", "currentTheme"]).then((res) => {
     if (res && res.hotDictData && typeof res.hotDictData === "object") {
       hotDictVersion = String(res.hotDictVersion || "");
       hotDictData = res.hotDictData;
+    }
+    if (res && res.currentTheme && typeof res.currentTheme === "object") {
+      currentTheme = res.currentTheme;
     }
   }).catch(() => {});
 }
@@ -104,6 +116,12 @@ function connectNativeHost() {
         broadcastState();
       } else if (msg.type === "APPLY_HOT_DICT") {
         saveAndApplyHotDict(msg.version, msg.dictJson);
+      } else if (msg.type === "SET_THEME" && msg.theme) {
+        currentTheme = msg.theme;
+        if (browser.storage && browser.storage.local) {
+          browser.storage.local.set({ currentTheme: currentTheme }).catch(() => {});
+        }
+        broadcastTheme();
       }
     });
     nativePort.onDisconnect.addListener(() => {
@@ -131,6 +149,12 @@ browser.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     sendResponse({
       version: hotDictVersion,
       data: hotDictData
+    });
+    return true;
+  }
+  if (msg.type === "GET_THEME") {
+    sendResponse({
+      theme: currentTheme
     });
     return true;
   }

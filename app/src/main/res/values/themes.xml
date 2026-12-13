@@ -13,6 +13,6 @@
     </style>
 
     <style name="Widget.AntigravityRemote.BottomSheet" parent="Widget.Material3.BottomSheet.Modal">
-        <item name="android:background">@drawable/bg_sheet</item>
+        <item name="android:background">@android:color/transparent</item>
     </style>
 </resources>

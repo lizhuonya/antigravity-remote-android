@@ -64,6 +64,7 @@ class TranslatorBridge(
                                                     onTaskEvent?.invoke(event, title, body)
                                                 } else if (type == "READY") {
                                                     pushState(enabled)
+                                                    pushCurrentTheme()
                                                     val extVer = message.optString("hotDictVersion", "")
                                                     syncLocalOverrideIfNeeded(extVer)
                                                 }
@@ -103,6 +104,20 @@ class TranslatorBridge(
             statusSummary = "汉化已暂停"
         }
         pushState(newEnabled)
+    }
+
+    fun pushCurrentTheme() {
+        val port = nativePort ?: return
+        try {
+            val palette = AppThemeManager.resolve(appContext, prefs.themeId)
+            val payload = JSONObject().apply {
+                put("type", "SET_THEME")
+                put("theme", AppThemeManager.toWebPayload(palette, prefs.fontScaleMode))
+            }
+            port.postMessage(payload)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to push theme to extension", e)
+        }
     }
 
     fun pushHotDict(version: String, dictJson: String) {

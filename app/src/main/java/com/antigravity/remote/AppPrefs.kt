@@ -39,6 +39,14 @@ class AppPrefs(context: Context) {
         get() = prefs.getString(KEY_ZH_DICT_VERSION, BUILTIN_ZH_DICT_VERSION) ?: BUILTIN_ZH_DICT_VERSION
         set(value) = prefs.edit().putString(KEY_ZH_DICT_VERSION, value).apply()
 
+    var themeId: String
+        get() = prefs.getString(KEY_THEME_ID, AppThemeManager.THEME_DSH_MIST) ?: AppThemeManager.THEME_DSH_MIST
+        set(value) = prefs.edit().putString(KEY_THEME_ID, value).apply()
+
+    var fontScaleMode: String
+        get() = prefs.getString(KEY_FONT_SCALE, AppThemeManager.FONT_STANDARD) ?: AppThemeManager.FONT_STANDARD
+        set(value) = prefs.edit().putString(KEY_FONT_SCALE, value).apply()
+
     companion object {
         const val DEFAULT_URL = "https://antigravity.google.com"
         const val BUILTIN_ZH_DICT_VERSION = "v1.24.0"
@@ -50,5 +58,7 @@ class AppPrefs(context: Context) {
         private const val KEY_FAB_HIDDEN = "fab_hidden"
         private const val KEY_LAST_URL = "last_url"
         private const val KEY_ZH_DICT_VERSION = "zh_dict_version"
+        private const val KEY_THEME_ID = "theme_id"
+        private const val KEY_FONT_SCALE = "font_scale_mode"
     }
 }

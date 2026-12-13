@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "Antigravity Remote ZH-CN Translator",
-  "version": "1.9.1",
-  "description": "Powered by Antigravity-YiJianHanHua + Hot Dict + Theme Injector",
+  "version": "1.9.4",
+  "description": "Powered by Antigravity-YiJianHanHua + Hot Dict + Theme Injector + Swipe Nav",
   "browser_specific_settings": {
     "gecko": {
       "id": "zh-cn-translator@antigravity.remote"
@@ -29,7 +29,8 @@
         "zh_data.js",
         "agy_engine.js",
         "theme_injector.js",
-        "content.js"
+        "content.js",
+        "swipe_nav.js"
       ],
       "run_at": "document_start",
       "all_frames": true

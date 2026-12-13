@@ -58,16 +58,16 @@
   setTimeout(reportEngineStats, 1200);
   setInterval(reportEngineStats, 5000);
 
-  // ==================== 2. 会话任务完成 / 待审批状态监测（切后台仍持续运行） ====================
-  const STOP_BTN_RE = /^(stop|stop generating|stop this agent|cancel|停止|停止生成|停止此智能体)$/i;
-  const STOP_ARIA_RE = /(stop generating|stop response|stop this agent|cancel generation|停止生成|停止)/i;
-  const APPROVAL_BTN_RE = /^(approve|allow|allow once|allow always|proceed|批准|允许|仅允许本次|始终允许|继续执行|接受)$/i;
-  const WORKING_TEXT_RE = /^(thinking\.{0,3}|working\.{0,3}|running\.{0,3}|正在思考\.{0,3}|思考中\.{0,3}|正在执行\.{0,3}|正在运行\.{0,3}|运行中\.{0,3})$/i;
-
-  let workingSince = 0;
-  let idleSince = 0;
-  let wasWorkingLongEnough = false;
+  // ==================== 2. 高可靠流式内容增量 + 状态监测（通知 background.js 独立计时） ====================
+  const pageBootTime = Date.now();
+  let lastUrl = window.location.href;
+  let routeIgnoreUntil = pageBootTime + 4500;
+  let lastSentActivityAt = 0;
   let prevHasApproval = false;
+  let prevStillWorking = false;
+
+  const STOP_ARIA_RE = /(stop|cancel|abort|停止|取消|中止)/i;
+  const APPROVAL_BTN_RE = /^(approve|allow|allow once|allow always|proceed|accept|批准|允许|仅允许本次|始终允许|继续执行|接受)$/i;
 
   function isElementVisible(el) {
     if (!el || !el.isConnected) return false;
@@ -75,84 +75,169 @@
     return rect.width > 0 && rect.height > 0;
   }
 
-  function collectStateInRoot(root, state) {
-    if (!root) return;
-    const buttons = root.querySelectorAll("button, [role='button']");
+  function detectControlSignals() {
+    let stillWorking = false;
+    let hasApproval = false;
+    if (!document.body) return { stillWorking, hasApproval };
+
+    const buttons = document.body.querySelectorAll("button, [role='button']");
     for (const btn of buttons) {
       if (!isElementVisible(btn)) continue;
       const aria = (btn.getAttribute("aria-label") || btn.getAttribute("title") || "").trim();
       const txt = (btn.textContent || "").trim();
       if (
-        (txt.length > 0 && txt.length <= 24 && STOP_BTN_RE.test(txt)) ||
-        (aria.length > 0 && STOP_ARIA_RE.test(aria))
+        (aria && STOP_ARIA_RE.test(aria) && /(generat|response|agent|stream|停止|中止)/i.test(aria)) ||
+        (txt && txt.length <= 16 && /^(stop|stop generating|停止|停止生成)$/i.test(txt))
       ) {
-        state.hasStop = true;
+        stillWorking = true;
       }
-      if (txt.length > 0 && txt.length <= 24 && APPROVAL_BTN_RE.test(txt)) {
-        state.hasApproval = true;
+      if (txt && txt.length <= 20 && APPROVAL_BTN_RE.test(txt)) {
+        hasApproval = true;
       }
     }
 
-    if (!state.hasStop) {
-      const statusNodes = root.querySelectorAll("span, div, p");
-      let checked = 0;
-      for (const el of statusNodes) {
-        if (++checked > 400) break;
-        if (el.children.length > 0) continue;
-        const txt = (el.textContent || "").trim();
-        if (txt.length > 0 && txt.length <= 20 && WORKING_TEXT_RE.test(txt) && isElementVisible(el)) {
-          state.hasWorkingText = true;
+    if (!stillWorking) {
+      const spinners = document.body.querySelectorAll("[class*='animate-spin'], [class*='spinner'], [role='progressbar']");
+      for (const sp of spinners) {
+        if (isElementVisible(sp)) {
+          stillWorking = true;
           break;
         }
       }
     }
+    return { stillWorking, hasApproval };
   }
 
-  function sendTaskEvent(event, body) {
-    if (typeof browser !== "undefined" && browser.runtime) {
-      browser.runtime.sendMessage({
-        type: "TASK_EVENT",
-        event: event,
-        title: document.title || "反重力远程控制",
-        body: body
-      }).catch(() => {});
-    }
-  }
-
-  function tickAgentMonitor() {
-    if (!document.body) return;
-    const state = { hasStop: false, hasWorkingText: false, hasApproval: false };
-    collectStateInRoot(document.body, state);
-
-    const now = Date.now();
-    const isWorking = state.hasStop || state.hasWorkingText;
-
-    if (state.hasApproval && !prevHasApproval) {
-      sendTaskEvent("APPROVAL", "智能体正在等待你的审批或权限确认，点击立即处理");
-    }
-    prevHasApproval = state.hasApproval;
-
-    if (isWorking) {
-      if (workingSince === 0) workingSince = now;
-      idleSince = 0;
-      if (now - workingSince >= 1800) {
-        wasWorkingLongEnough = true;
-      }
-    } else {
-      if (wasWorkingLongEnough) {
-        if (idleSince === 0) {
-          idleSince = now;
-        } else if (now - idleSince >= 2500) {
-          wasWorkingLongEnough = false;
-          workingSince = 0;
-          idleSince = 0;
-          sendTaskEvent("COMPLETED", "当前会话任务已执行完成，点击查看结果");
+  function extractSnippetFromMutations(mutations) {
+    let best = "";
+    for (let i = mutations.length - 1; i >= 0; i--) {
+      const m = mutations[i];
+      if (m.type === "characterData" && m.target && m.target.nodeValue) {
+        const s = m.target.nodeValue.trim();
+        if (s.length >= 6) {
+          best = s;
+          break;
         }
-      } else {
-        workingSince = 0;
       }
+      if (m.type === "childList" && m.addedNodes && m.addedNodes.length > 0) {
+        for (let j = m.addedNodes.length - 1; j >= 0; j--) {
+          const n = m.addedNodes[j];
+          const txt = (n.textContent || "").trim();
+          if (txt.length >= 6) {
+            best = txt;
+            break;
+          }
+        }
+        if (best) break;
+      }
+    }
+    if (!best) return "";
+    const singleLine = best.replace(/\s+/g, " ").trim();
+    return singleLine.length > 72 ? singleLine.slice(0, 72) + "..." : singleLine;
+  }
+
+  function sendMsg(payload) {
+    if (typeof browser !== "undefined" && browser.runtime) {
+      browser.runtime.sendMessage(payload).catch(() => {});
     }
   }
 
-  setInterval(tickAgentMonitor, 1000);
+  function startStreamObserver() {
+    if (!document.body) {
+      setTimeout(startStreamObserver, 300);
+      return;
+    }
+
+    const mo = new MutationObserver((mutations) => {
+      const now = Date.now();
+      if (window.location.href !== lastUrl) {
+        lastUrl = window.location.href;
+        routeIgnoreUntil = now + 3500;
+        return;
+      }
+      if (now < routeIgnoreUntil) return;
+
+      // 忽略用户自己在输入框里打字引起的 DOM 变动
+      const activeEl = document.activeElement;
+      const isUserTyping =
+        activeEl &&
+        (activeEl.tagName === "TEXTAREA" ||
+          activeEl.tagName === "INPUT" ||
+          activeEl.isContentEditable);
+
+      let addedChars = 0;
+      for (const m of mutations) {
+        if (isUserTyping && activeEl && activeEl.contains(m.target)) continue;
+        if (m.type === "characterData" && m.target && m.target.nodeValue) {
+          addedChars += m.target.nodeValue.trim().length;
+        } else if (m.type === "childList" && m.addedNodes.length > 0) {
+          for (const n of m.addedNodes) {
+            if (n.nodeType === Node.ELEMENT_NODE) {
+              const tag = n.tagName;
+              if (tag === "SCRIPT" || tag === "STYLE") continue;
+            }
+            const t = (n.textContent || "").trim();
+            if (t.length > 0) addedChars += t.length;
+          }
+        }
+      }
+
+      if (addedChars < 4) return;
+
+      // 节流：每 800ms 最多上报一次活跃心跳给 background.js
+      if (now - lastSentActivityAt < 800) return;
+      lastSentActivityAt = now;
+
+      const sig = detectControlSignals();
+      const snippet = extractSnippetFromMutations(mutations);
+
+      if (sig.hasApproval && !prevHasApproval) {
+        sendMsg({
+          type: "TASK_EVENT",
+          event: "APPROVAL",
+          title: document.title || "反重力远程控制",
+          body: "智能体正在等待你的审批或权限确认，点击立即处理"
+        });
+      }
+      prevHasApproval = sig.hasApproval;
+      prevStillWorking = sig.stillWorking;
+
+      sendMsg({
+        type: "AGENT_ACTIVITY",
+        title: document.title || "反重力远程控制",
+        snippet: snippet,
+        stillWorking: sig.stillWorking
+      });
+    });
+
+    mo.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true
+    });
+
+    // 额外辅助：如果之前处于 stillWorking，当停止按钮消失时立刻告知 background 缩短判定时间
+    setInterval(() => {
+      if (Date.now() < routeIgnoreUntil) return;
+      const sig = detectControlSignals();
+      if (sig.hasApproval && !prevHasApproval) {
+        sendMsg({
+          type: "TASK_EVENT",
+          event: "APPROVAL",
+          title: document.title || "反重力远程控制",
+          body: "智能体正在等待你的审批或权限确认，点击立即处理"
+        });
+      }
+      if (prevStillWorking && !sig.stillWorking) {
+        sendMsg({
+          type: "AGENT_STOPPED",
+          title: document.title || "反重力远程控制"
+        });
+      }
+      prevHasApproval = sig.hasApproval;
+      prevStillWorking = sig.stillWorking;
+    }, 1500);
+  }
+
+  startStreamObserver();
 })();

@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Antigravity Remote ZH-CN Translator",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Powered by Antigravity-YiJianHanHua v1.24.0 (23,216 curated Chinese entries)",
   "browser_specific_settings": {
     "gecko": {

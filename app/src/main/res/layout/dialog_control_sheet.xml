@@ -133,12 +133,25 @@
                 android:layout_width="0dp"
                 android:layout_height="44dp"
                 android:layout_weight="1"
-                android:layout_marginStart="6dp"
-                android:text="复制当前链接"
+                android:layout_marginHorizontal="3dp"
+                android:text="复制链接"
                 android:textColor="@color/text_primary"
                 android:textSize="13sp"
                 app:cornerRadius="12dp"
                 app:strokeColor="@color/divider_dark" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnCheckUpdate"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="44dp"
+                android:layout_weight="1"
+                android:layout_marginStart="6dp"
+                android:text="检查更新"
+                android:textColor="@color/accent_cyan"
+                android:textSize="13sp"
+                app:cornerRadius="12dp"
+                app:strokeColor="@color/accent_cyan" />
         </LinearLayout>
 
         <!-- 开关卡片组 -->

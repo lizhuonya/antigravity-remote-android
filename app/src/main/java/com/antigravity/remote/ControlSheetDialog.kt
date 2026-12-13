@@ -30,6 +30,7 @@ class ControlSheetDialog(
         fun onTaskAlertToggled(enabled: Boolean)
         fun onTestTaskAlert()
         fun onRequestBatteryWhitelist()
+        fun onCheckUpdate()
         fun onDesktopModeToggled(enabled: Boolean)
         fun onKeepScreenOnToggled(enabled: Boolean)
         fun onToggleFabVisibility()
@@ -77,6 +78,11 @@ class ControlSheetDialog(
         binding.btnOpenLink.setOnClickListener {
             dialog.dismiss()
             showOpenLinkDialog()
+        }
+
+        binding.btnCheckUpdate.setOnClickListener {
+            dialog.dismiss()
+            callbacks.onCheckUpdate()
         }
 
         binding.switchZhCn.setOnCheckedChangeListener { _, isChecked ->

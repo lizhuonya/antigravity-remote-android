@@ -9,7 +9,7 @@ Write-Host "开始编译反重力远程控制 APK..."
 if ($LASTEXITCODE -eq 0) {
     $apk = Join-Path $PSScriptRoot "app\build\outputs\apk\release\app-release.apk"
     if (Test-Path $apk) {
-        $out = Join-Path $PSScriptRoot "反重力远程控制-v1.5.1-arm64.apk"
+        $out = Join-Path $PSScriptRoot "反重力远程控制-v1.6.0-arm64.apk"
         Copy-Item -Force $apk $out
         Write-Host "编译成功！APK 位置：$out"
     }

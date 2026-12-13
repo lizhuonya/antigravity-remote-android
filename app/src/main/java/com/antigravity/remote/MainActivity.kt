@@ -227,6 +227,13 @@ class MainActivity : AppCompatActivity() {
         if (prefs.keepAliveEnabled || prefs.taskAlertEnabled) {
             ensureNotificationPermissionAndService()
         }
+
+        // 启动后延迟 4 秒静默检查一次 GitHub 新版本（无更新不打扰）
+        binding.rootContainer.postDelayed({
+            if (!isFinishing && !isDestroyed) {
+                AppUpdater.checkForUpdate(this, silent = true)
+            }
+        }, 4000L)
     }
 
     override fun onResume() {
@@ -746,6 +753,10 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onRequestBatteryWhitelist() {
                     requestIgnoreBatteryOptimizations()
+                }
+
+                override fun onCheckUpdate() {
+                    AppUpdater.checkForUpdate(this@MainActivity, silent = false)
                 }
 
                 override fun onDesktopModeToggled(enabled: Boolean) {

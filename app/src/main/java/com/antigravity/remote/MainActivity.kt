@@ -195,7 +195,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        translatorBridge = TranslatorBridge(prefs.zhCnEnabled) { event, pageTitle, body ->
+        translatorBridge = TranslatorBridge(applicationContext, prefs, prefs.zhCnEnabled) { event, pageTitle, body ->
             val cleanTitle = when (event) {
                 "APPROVAL" -> "反重力 · 需要你的审批确认"
                 else -> "反重力 · 会话任务已完成"
@@ -228,10 +228,13 @@ class MainActivity : AppCompatActivity() {
             ensureNotificationPermissionAndService()
         }
 
-        // 启动后延迟 4 秒静默检查一次 GitHub 新版本（无更新不打扰）
+        // 启动后延迟 4 秒静默检查一次 GitHub 新版本与新版汉化词典（无更新不打扰）
         binding.rootContainer.postDelayed({
             if (!isFinishing && !isDestroyed) {
                 AppUpdater.checkForUpdate(this, silent = true)
+                if (prefs.zhCnEnabled) {
+                    ZhDictUpdater.checkAndUpdate(this, prefs, translatorBridge, silent = true)
+                }
             }
         }, 4000L)
     }
@@ -753,6 +756,10 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onRequestBatteryWhitelist() {
                     requestIgnoreBatteryOptimizations()
+                }
+
+                override fun onUpdateDict() {
+                    ZhDictUpdater.checkAndUpdate(this@MainActivity, prefs, translatorBridge, silent = false)
                 }
 
                 override fun onCheckUpdate() {

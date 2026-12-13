@@ -1,5 +1,7 @@
 let zhEnabled = true;
 let nativePort = null;
+let hotDictVersion = "";
+let hotDictData = null;
 
 // 在扩展独立后台上下文中维护完成防抖计时器，不受网页切后台定时器节流影响
 let completionTimer = null;
@@ -8,17 +10,30 @@ let lastActivitySnippet = "";
 let hasActiveGeneration = false;
 let lastNotifyTime = 0;
 
-function broadcastState() {
+function broadcastMessage(payload) {
   browser.tabs.query({}).then((tabs) => {
     for (const tab of tabs) {
       if (tab.id !== undefined) {
-        browser.tabs.sendMessage(tab.id, {
-          type: "TRANSLATOR_STATE",
-          enabled: zhEnabled
-        }).catch(() => {});
+        browser.tabs.sendMessage(tab.id, payload).catch(() => {});
       }
     }
   }).catch(() => {});
+}
+
+function broadcastState() {
+  broadcastMessage({
+    type: "TRANSLATOR_STATE",
+    enabled: zhEnabled
+  });
+}
+
+function broadcastHotDict() {
+  if (!hotDictData) return;
+  broadcastMessage({
+    type: "HOT_DICT_UPDATE",
+    version: hotDictVersion,
+    data: hotDictData
+  });
 }
 
 function postNative(payload) {
@@ -53,27 +68,70 @@ function scheduleCompletionCheck(delayMs) {
   }, delayMs);
 }
 
+function loadStoredHotDict() {
+  if (!browser.storage || !browser.storage.local) return Promise.resolve();
+  return browser.storage.local.get(["hotDictVersion", "hotDictData"]).then((res) => {
+    if (res && res.hotDictData && typeof res.hotDictData === "object") {
+      hotDictVersion = String(res.hotDictVersion || "");
+      hotDictData = res.hotDictData;
+    }
+  }).catch(() => {});
+}
+
+function saveAndApplyHotDict(version, dictJsonStr) {
+  try {
+    const parsed = typeof dictJsonStr === "string" ? JSON.parse(dictJsonStr) : dictJsonStr;
+    if (!parsed || !parsed.exact) return;
+    hotDictVersion = String(version || parsed.releaseTag || parsed.version || "");
+    hotDictData = parsed;
+    if (browser.storage && browser.storage.local) {
+      browser.storage.local.set({
+        hotDictVersion: hotDictVersion,
+        hotDictData: hotDictData
+      }).catch(() => {});
+    }
+    broadcastHotDict();
+  } catch (_) {}
+}
+
 function connectNativeHost() {
   try {
     nativePort = browser.runtime.connectNative("antigravity_translator");
     nativePort.onMessage.addListener((msg) => {
-      if (msg && msg.type === "SET_ENABLED") {
+      if (!msg) return;
+      if (msg.type === "SET_ENABLED") {
         zhEnabled = Boolean(msg.enabled);
         broadcastState();
+      } else if (msg.type === "APPLY_HOT_DICT") {
+        saveAndApplyHotDict(msg.version, msg.dictJson);
       }
     });
     nativePort.onDisconnect.addListener(() => {
       nativePort = null;
       setTimeout(connectNativeHost, 2000);
     });
-    nativePort.postMessage({ type: "READY" });
+    nativePort.postMessage({
+      type: "READY",
+      hotDictVersion: hotDictVersion
+    });
   } catch (_) {}
 }
 
 browser.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg) return false;
   if (msg.type === "GET_STATE") {
-    sendResponse({ enabled: zhEnabled });
+    sendResponse({
+      enabled: zhEnabled,
+      hotDictVersion: hotDictVersion,
+      hasHotDict: Boolean(hotDictData)
+    });
+    return true;
+  }
+  if (msg.type === "GET_HOT_DICT") {
+    sendResponse({
+      version: hotDictVersion,
+      data: hotDictData
+    });
     return true;
   }
   if (msg.type === "AGENT_ACTIVITY") {
@@ -99,4 +157,6 @@ browser.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   return false;
 });
 
-connectNativeHost();
+loadStoredHotDict().then(() => {
+  connectNativeHost();
+});

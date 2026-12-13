@@ -107,11 +107,11 @@
                 app:cornerRadius="12dp" />
         </LinearLayout>
 
-        <!-- 链接操作行 -->
+        <!-- 链接与热更新操作行 -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="16dp"
+            android:layout_marginBottom="10dp"
             android:orientation="horizontal">
 
             <com.google.android.material.button.MaterialButton
@@ -133,12 +133,32 @@
                 android:layout_width="0dp"
                 android:layout_height="44dp"
                 android:layout_weight="1"
-                android:layout_marginHorizontal="3dp"
-                android:text="复制链接"
+                android:layout_marginStart="6dp"
+                android:text="复制当前链接"
                 android:textColor="@color/text_primary"
                 android:textSize="13sp"
                 app:cornerRadius="12dp"
                 app:strokeColor="@color/divider_dark" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="16dp"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnUpdateDict"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="44dp"
+                android:layout_weight="1"
+                android:layout_marginEnd="6dp"
+                android:text="热更汉化词典"
+                android:textColor="@color/success_green"
+                android:textSize="13sp"
+                app:cornerRadius="12dp"
+                app:strokeColor="@color/success_green" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnCheckUpdate"
@@ -147,7 +167,7 @@
                 android:layout_height="44dp"
                 android:layout_weight="1"
                 android:layout_marginStart="6dp"
-                android:text="检查更新"
+                android:text="检查应用更新"
                 android:textColor="@color/accent_cyan"
                 android:textSize="13sp"
                 app:cornerRadius="12dp"

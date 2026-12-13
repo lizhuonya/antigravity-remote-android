@@ -35,8 +35,13 @@ class AppPrefs(context: Context) {
         get() = prefs.getString(KEY_LAST_URL, DEFAULT_URL) ?: DEFAULT_URL
         set(value) = prefs.edit().putString(KEY_LAST_URL, value).apply()
 
+    var zhDictVersion: String
+        get() = prefs.getString(KEY_ZH_DICT_VERSION, BUILTIN_ZH_DICT_VERSION) ?: BUILTIN_ZH_DICT_VERSION
+        set(value) = prefs.edit().putString(KEY_ZH_DICT_VERSION, value).apply()
+
     companion object {
         const val DEFAULT_URL = "https://antigravity.google.com"
+        const val BUILTIN_ZH_DICT_VERSION = "v1.24.0"
         private const val KEY_ZH_CN = "zh_cn_enabled"
         private const val KEY_KEEP_ALIVE = "keep_alive_enabled"
         private const val KEY_TASK_ALERT = "task_alert_enabled"
@@ -44,5 +49,6 @@ class AppPrefs(context: Context) {
         private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
         private const val KEY_FAB_HIDDEN = "fab_hidden"
         private const val KEY_LAST_URL = "last_url"
+        private const val KEY_ZH_DICT_VERSION = "zh_dict_version"
     }
 }

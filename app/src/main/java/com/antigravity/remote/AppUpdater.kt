@@ -22,15 +22,26 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 直连 GitHub Releases 的应用内自更新模块：
- * - 查询最新 Release 与 APK 资产
- * - 语义化版本比对
- * - 带实时进度条的流式下载（支持取消）
+ * - 查询最新 Release 与 update_manifest.json
+ * - 若命中本机已装 APK 的增量补丁（AGYDLT01），仅下载几 MB 补丁在本地极速合成新版 APK
+ * - 任意环节校验/合成失败自动无缝回落为完整 APK 下载，绝不阻塞升级
  * - 通过 FileProvider 一键拉起系统安装器覆盖升级
  */
 object AppUpdater {
     private const val REPO = "lizhuonya/antigravity-remote-android"
     private const val LATEST_API = "https://api.github.com/repos/$REPO/releases/latest"
     private val ioExecutor = Executors.newSingleThreadExecutor()
+
+    data class DeltaPatchInfo(
+        val fromVersion: String,
+        val fromSha256: String,
+        val patchName: String,
+        val patchDownloadUrl: String,
+        val patchSizeBytes: Long,
+        val patchSha256: String,
+        val targetApkSha256: String,
+        val targetApkSizeBytes: Long
+    )
 
     data class ReleaseInfo(
         val tagName: String,
@@ -40,7 +51,8 @@ object AppUpdater {
         val apkName: String,
         val downloadUrl: String,
         val sizeBytes: Long,
-        val htmlUrl: String
+        val htmlUrl: String,
+        val matchedPatch: DeltaPatchInfo? = null
     )
 
     fun getCurrentVersionName(activity: Activity): String {
@@ -59,7 +71,8 @@ object AppUpdater {
 
         ioExecutor.execute {
             try {
-                val release = fetchLatestRelease()
+                val baseApk = File(activity.applicationInfo.sourceDir)
+                val release = fetchLatestRelease(baseApk)
                 val currentVer = getCurrentVersionName(activity)
 
                 activity.runOnUiThread {
@@ -96,7 +109,7 @@ object AppUpdater {
         }
     }
 
-    private fun fetchLatestRelease(): ReleaseInfo? {
+    private fun fetchLatestRelease(baseApk: File): ReleaseInfo? {
         val conn = (URL(LATEST_API).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 12_000
@@ -117,17 +130,32 @@ object AppUpdater {
             var apkName = ""
             var downloadUrl = ""
             var sizeBytes = 0L
+            var manifestUrl = ""
+            val assetUrlMap = mutableMapOf<String, String>()
+
             for (i in 0 until assets.length()) {
                 val asset = assets.optJSONObject(i) ?: continue
                 val name = asset.optString("name", "")
-                if (name.endsWith(".apk", ignoreCase = true)) {
+                val url = asset.optString("browser_download_url", "")
+                if (name.isNotEmpty() && url.isNotEmpty()) {
+                    assetUrlMap[name] = url
+                }
+                if (name.endsWith(".apk", ignoreCase = true) && downloadUrl.isEmpty()) {
                     apkName = name
-                    downloadUrl = asset.optString("browser_download_url", "")
+                    downloadUrl = url
                     sizeBytes = asset.optLong("size", 0L)
-                    break
+                } else if (name.equals("update_manifest.json", ignoreCase = true)) {
+                    manifestUrl = url
                 }
             }
             if (downloadUrl.isEmpty()) return null
+
+            // 尝试拉取 update_manifest.json 并匹配本机已安装 APK 的增量补丁
+            val matchedPatch = if (manifestUrl.isNotEmpty() && baseApk.exists() && baseApk.canRead()) {
+                tryMatchDeltaPatch(manifestUrl, baseApk, assetUrlMap)
+            } else {
+                null
+            }
 
             return ReleaseInfo(
                 tagName = tag,
@@ -137,29 +165,84 @@ object AppUpdater {
                 apkName = apkName,
                 downloadUrl = downloadUrl,
                 sizeBytes = sizeBytes,
-                htmlUrl = json.optString("html_url", "https://github.com/$REPO/releases/latest")
+                htmlUrl = json.optString("html_url", "https://github.com/$REPO/releases/latest"),
+                matchedPatch = matchedPatch
             )
         } finally {
             conn.disconnect()
         }
     }
 
+    private fun tryMatchDeltaPatch(
+        manifestUrl: String,
+        baseApk: File,
+        assetUrlMap: Map<String, String>
+    ): DeltaPatchInfo? {
+        return try {
+            val text = fetchTextWithRedirects(manifestUrl)
+            val manifest = JSONObject(text)
+            val targetSha = manifest.optString("apkSha256", "")
+            val targetSize = manifest.optLong("apkSize", 0L)
+            val patches = manifest.optJSONArray("patches") ?: return null
+            if (targetSha.isBlank() || targetSize <= 0L || patches.length() == 0) return null
+
+            val localSha = DeltaPatcher.sha256Hex(baseApk)
+            for (i in 0 until patches.length()) {
+                val p = patches.optJSONObject(i) ?: continue
+                val fromSha = p.optString("fromSha256", "")
+                if (fromSha.equals(localSha, ignoreCase = true)) {
+                    val patchName = p.optString("name", "")
+                    val patchUrl = assetUrlMap[patchName] ?: continue
+                    val patchSize = p.optLong("size", 0L)
+                    val patchSha = p.optString("sha256", "")
+                    if (patchSize <= 0L || patchSha.isBlank()) continue
+                    return DeltaPatchInfo(
+                        fromVersion = p.optString("fromVersion", ""),
+                        fromSha256 = fromSha,
+                        patchName = patchName,
+                        patchDownloadUrl = patchUrl,
+                        patchSizeBytes = patchSize,
+                        patchSha256 = patchSha,
+                        targetApkSha256 = targetSha,
+                        targetApkSizeBytes = targetSize
+                    )
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun showUpdateDialog(activity: Activity, currentVer: String, release: ReleaseInfo) {
-        val sizeMb = if (release.sizeBytes > 0) {
+        val fullMb = if (release.sizeBytes > 0) {
             String.format("%.1f MB", release.sizeBytes / (1024.0 * 1024.0))
         } else {
             "未知大小"
         }
+        val patch = release.matchedPatch
+        val sizeLine = if (patch != null) {
+            val patchMb = String.format("%.2f MB", patch.patchSizeBytes / (1024.0 * 1024.0))
+            val savedPct = if (release.sizeBytes > 0) {
+                (100 - (patch.patchSizeBytes * 100 / release.sizeBytes)).coerceIn(1, 99)
+            } else {
+                90
+            }
+            "⚡ 极速增量更新：仅需下载 $patchMb（整包 $fullMb，省流 $savedPct%）"
+        } else {
+            "安装包大小：$fullMb"
+        }
+
         val message = buildString {
-            append("当前版本：v$currentVer\n")
-            append("最新版本：v${release.versionName}（$sizeMb）\n\n")
+            append("当前版本：v$currentVer → 最新版本：v${release.versionName}\n")
+            append("$sizeLine\n\n")
             append(release.notes.trim())
         }
 
         MaterialAlertDialogBuilder(activity)
             .setTitle("发现新版本：${release.title}")
             .setMessage(message)
-            .setPositiveButton("立即下载安装") { _, _ ->
+            .setPositiveButton(if (patch != null) "极速增量升级" else "立即下载安装") { _, _ ->
                 startDownloadAndInstall(activity, release)
             }
             .setNeutralButton("浏览器打开") { _, _ ->
@@ -188,7 +271,7 @@ object AppUpdater {
             isIndeterminate = false
         }
         val statusText = TextView(activity).apply {
-            text = "正在连接 GitHub 下载..."
+            text = "正在连接 GitHub..."
             setPadding(0, 20, 0, 0)
             gravity = Gravity.CENTER_HORIZONTAL
         }
@@ -196,67 +279,100 @@ object AppUpdater {
         container.addView(statusText)
 
         val progressDialog = MaterialAlertDialogBuilder(activity)
-            .setTitle("正在下载 v${release.versionName}")
+            .setTitle("正在更新至 v${release.versionName}")
             .setView(container)
             .setCancelable(false)
-            .setNegativeButton("取消下载") { _, _ ->
+            .setNegativeButton("取消") { _, _ ->
                 cancelled.set(true)
             }
             .show()
 
         ioExecutor.execute {
             val updateDir = File(activity.cacheDir, "updates").apply { mkdirs() }
-            // 清理历史安装包缓存
             updateDir.listFiles()?.forEach { it.delete() }
             val targetApk = File(updateDir, "AntigravityRemote-v${release.versionName}.apk")
 
             try {
-                val conn = openWithRedirects(release.downloadUrl)
-                try {
-                    val total = if (conn.contentLengthLong > 0L) conn.contentLengthLong else release.sizeBytes
-                    var downloaded = 0L
-                    var lastUiUpdate = 0L
+                val patch = release.matchedPatch
+                var deltaSucceeded = false
 
-                    conn.inputStream.use { input ->
-                        FileOutputStream(targetApk).use { output ->
-                            val buf = ByteArray(32 * 1024)
-                            while (true) {
-                                if (cancelled.get()) {
-                                    targetApk.delete()
-                                    return@execute
-                                }
-                                val read = input.read(buf)
-                                if (read == -1) break
-                                output.write(buf, 0, read)
-                                downloaded += read
+                // 优先走极速增量补丁路径，确保磁盘空间足够（补丁 + 目标整包 + 20MB 余量）
+                if (patch != null && updateDir.usableSpace > patch.patchSizeBytes + patch.targetApkSizeBytes + 20L * 1024 * 1024) {
+                    val patchFile = File(updateDir, patch.patchName)
+                    try {
+                        downloadFile(
+                            activity = activity,
+                            url = patch.patchDownloadUrl,
+                            dest = patchFile,
+                            expectedSize = patch.patchSizeBytes,
+                            labelPrefix = "增量补丁下载中",
+                            progressBar = progressBar,
+                            statusText = statusText,
+                            cancelled = cancelled
+                        )
+                        if (cancelled.get()) {
+                            patchFile.delete()
+                            return@execute
+                        }
 
-                                val now = System.currentTimeMillis()
-                                if (now - lastUiUpdate >= 180) {
-                                    lastUiUpdate = now
-                                    val pct = if (total > 0) ((downloaded * 100) / total).toInt().coerceIn(0, 100) else 0
-                                    val dlMb = downloaded / (1024.0 * 1024.0)
-                                    val totalMb = total / (1024.0 * 1024.0)
-                                    activity.runOnUiThread {
-                                        if (total > 0) {
-                                            progressBar.isIndeterminate = false
-                                            progressBar.progress = pct
-                                            statusText.text = String.format("已下载 %.1f / %.1f MB（%d%%）", dlMb, totalMb, pct)
-                                        } else {
-                                            progressBar.isIndeterminate = true
-                                            statusText.text = String.format("已下载 %.1f MB...", dlMb)
-                                        }
-                                    }
-                                }
+                        activity.runOnUiThread {
+                            progressBar.isIndeterminate = true
+                            statusText.text = "正在校验补丁完整性..."
+                        }
+                        val actualPatchSha = DeltaPatcher.sha256Hex(patchFile)
+                        if (!actualPatchSha.equals(patch.patchSha256, ignoreCase = true)) {
+                            throw IllegalStateException("补丁 SHA-256 校验未通过")
+                        }
+
+                        activity.runOnUiThread {
+                            progressBar.isIndeterminate = false
+                            progressBar.progress = 0
+                            statusText.text = "正在本地极速合成新版 APK..."
+                        }
+                        val baseApk = File(activity.applicationInfo.sourceDir)
+                        DeltaPatcher.applyPatch(
+                            baseApk = baseApk,
+                            patchFile = patchFile,
+                            outApk = targetApk,
+                            expectedTargetSha256 = patch.targetApkSha256,
+                            expectedTargetSize = patch.targetApkSizeBytes
+                        ) { written, total ->
+                            val pct = if (total > 0) ((written * 100) / total).toInt().coerceIn(0, 100) else 0
+                            activity.runOnUiThread {
+                                progressBar.progress = pct
+                                statusText.text = "正在本地合成新版 APK（$pct%）..."
                             }
                         }
+                        patchFile.delete()
+                        deltaSucceeded = true
+                    } catch (_: Exception) {
+                        // 任何补丁异常立即清理并无缝回落到完整 APK 下载
+                        patchFile.delete()
+                        targetApk.delete()
+                        if (cancelled.get()) return@execute
+                        activity.runOnUiThread {
+                            progressBar.isIndeterminate = false
+                            progressBar.progress = 0
+                            statusText.text = "增量补丁未通过校验，自动切换整包下载..."
+                        }
                     }
-                } finally {
-                    conn.disconnect()
                 }
 
-                if (cancelled.get()) {
-                    targetApk.delete()
-                    return@execute
+                if (!deltaSucceeded) {
+                    downloadFile(
+                        activity = activity,
+                        url = release.downloadUrl,
+                        dest = targetApk,
+                        expectedSize = release.sizeBytes,
+                        labelPrefix = "整包下载中",
+                        progressBar = progressBar,
+                        statusText = statusText,
+                        cancelled = cancelled
+                    )
+                    if (cancelled.get()) {
+                        targetApk.delete()
+                        return@execute
+                    }
                 }
 
                 activity.runOnUiThread {
@@ -270,12 +386,72 @@ object AppUpdater {
                     if (!cancelled.get() && !activity.isFinishing) {
                         Toast.makeText(
                             activity,
-                            "下载失败：${e.message ?: "请检查网络/代理"}",
+                            "更新失败：${e.message ?: "请检查网络/代理"}",
                             Toast.LENGTH_LONG
                         ).show()
                     }
                 }
             }
+        }
+    }
+
+    private fun downloadFile(
+        activity: Activity,
+        url: String,
+        dest: File,
+        expectedSize: Long,
+        labelPrefix: String,
+        progressBar: ProgressBar,
+        statusText: TextView,
+        cancelled: AtomicBoolean
+    ) {
+        val conn = openWithRedirects(url)
+        try {
+            val total = if (conn.contentLengthLong > 0L) conn.contentLengthLong else expectedSize
+            var downloaded = 0L
+            var lastUiUpdate = 0L
+
+            conn.inputStream.use { input ->
+                FileOutputStream(dest).use { output ->
+                    val buf = ByteArray(32 * 1024)
+                    while (true) {
+                        if (cancelled.get()) return
+                        val read = input.read(buf)
+                        if (read == -1) break
+                        output.write(buf, 0, read)
+                        downloaded += read
+
+                        val now = System.currentTimeMillis()
+                        if (now - lastUiUpdate >= 160) {
+                            lastUiUpdate = now
+                            val pct = if (total > 0) ((downloaded * 100) / total).toInt().coerceIn(0, 100) else 0
+                            val dlMb = downloaded / (1024.0 * 1024.0)
+                            val totalMb = total / (1024.0 * 1024.0)
+                            activity.runOnUiThread {
+                                if (total > 0) {
+                                    progressBar.isIndeterminate = false
+                                    progressBar.progress = pct
+                                    statusText.text = String.format("%s：%.2f / %.2f MB（%d%%）", labelPrefix, dlMb, totalMb, pct)
+                                } else {
+                                    progressBar.isIndeterminate = true
+                                    statusText.text = String.format("%s：%.2f MB...", labelPrefix, dlMb)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun fetchTextWithRedirects(startUrl: String): String {
+        val conn = openWithRedirects(startUrl)
+        return try {
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            conn.disconnect()
         }
     }
 
@@ -305,57 +481,48 @@ object AppUpdater {
     }
 
     private fun installApk(activity: Activity, apkFile: File) {
-        if (!apkFile.exists() || apkFile.length() == 0L) {
-            Toast.makeText(activity, "安装包无效，请重试", Toast.LENGTH_SHORT).show()
-            return
-        }
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !activity.packageManager.canRequestPackageInstalls()
         ) {
             MaterialAlertDialogBuilder(activity)
-                .setTitle("需要授予安装权限")
-                .setMessage("安装包已下载完成。请先在系统设置中允许「反重力远程控制」安装未知应用，返回后再点击即可完成升级。")
-                .setPositiveButton("去开启") { _, _ ->
-                    try {
-                        val intent = Intent(
-                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                            Uri.parse("package:${activity.packageName}")
-                        )
-                        activity.startActivity(intent)
-                    } catch (_: Exception) {
-                        Toast.makeText(activity, "请在系统设置中开启安装未知应用权限", Toast.LENGTH_LONG).show()
-                    }
-                }
+                .setTitle("需要允许安装更新")
+                .setMessage("新版本已就绪，请先开启「允许安装未知应用」权限，开启后再次点击「检查更新」即可安装。")
                 .setNegativeButton("取消", null)
+                .setPositiveButton("去开启") { _, _ ->
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${activity.packageName}")
+                    )
+                    activity.startActivity(intent)
+                }
                 .show()
             return
         }
 
         try {
-            val contentUri = FileProvider.getUriForFile(
+            val apkUri = FileProvider.getUriForFile(
                 activity,
                 "${activity.packageName}.fileprovider",
                 apkFile
             )
-            val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(contentUri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            activity.startActivity(installIntent)
+            activity.startActivity(intent)
         } catch (e: Exception) {
-            Toast.makeText(activity, "拉起安装器失败：${e.message}", Toast.LENGTH_LONG).show()
+            Toast.makeText(activity, "拉起系统安装器失败：${e.message}", Toast.LENGTH_LONG).show()
         }
     }
 
     private fun isNewerVersion(remote: String, local: String): Boolean {
-        val rParts = remote.split(".").map { it.takeWhile { ch -> ch.isDigit() }.toIntOrNull() ?: 0 }
-        val lParts = local.split(".").map { it.takeWhile { ch -> ch.isDigit() }.toIntOrNull() ?: 0 }
-        val maxLen = maxOf(rParts.size, lParts.size)
+        val r = remote.split(".").map { it.toIntOrNull() ?: 0 }
+        val l = local.split(".").map { it.toIntOrNull() ?: 0 }
+        val maxLen = maxOf(r.size, l.size)
         for (i in 0 until maxLen) {
-            val rv = rParts.getOrElse(i) { 0 }
-            val lv = lParts.getOrElse(i) { 0 }
+            val rv = r.getOrElse(i) { 0 }
+            val lv = l.getOrElse(i) { 0 }
             if (rv != lv) return rv > lv
         }
         return false

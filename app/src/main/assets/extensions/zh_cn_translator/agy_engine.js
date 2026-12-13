@@ -909,12 +909,55 @@
     // 用 try/catch 兜底——引擎就算初始化异常，也不能让宿主失去右键菜单。
     try { window.__AGY_ZH_MENU_LABEL__ = translateLabel; } catch (_) {}
 
+    // 热更新词典接口：替换内存词典与索引并立即全量重扫 DOM，无需刷新页面
+    function reloadData(newData) {
+        if (!newData || typeof newData !== 'object') return false;
+        DATA = newData;
+        DICT = Object.assign(Object.create(null), DATA.exact || {});
+        PREFIX_RULES = DATA.prefix || {};
+        CORE = DATA.core || {};
+        REGEX_RULES = [];
+        EXEMPT = DATA.exempt || [];
+        MENTION_CATEGORIES = new Set();
+        var idx, key;
+        for (idx = 0; idx < (DATA.regex || []).length; idx++) {
+            try {
+                REGEX_RULES.push({ re: new RegExp(DATA.regex[idx].pattern), rp: DATA.regex[idx].replacement });
+            } catch (e) {}
+        }
+        var cats = DATA.mentionCategories || [];
+        for (idx = 0; idx < cats.length; idx++) MENTION_CATEGORIES.add(cats[idx]);
+        MENTION_CATEGORIES.forEach(function (c) {
+            var zh = DICT[c];
+            if (zh) MENTION_CATEGORIES.add(zh);
+        });
+        lowerDict.clear();
+        normDict.clear();
+        for (key in DICT) {
+            var lk2 = key.toLowerCase();
+            if (!lowerDict.has(lk2)) lowerDict.set(lk2, DICT[key]);
+            var nk2 = normalizeSpace(lk2);
+            if (!normDict.has(nk2)) normDict.set(nk2, DICT[key]);
+        }
+        prefixList = [];
+        for (key in PREFIX_RULES) {
+            if (key.length >= 16) prefixList.push([key, PREFIX_RULES[key]]);
+        }
+        prefixList.sort(function (a, b) { return b[0].length - a[0].length; });
+        var ck = Object.keys(CORE).sort(function (a, b) { return b.length - a.length; });
+        CORE_UNION = ck.length ? new RegExp('\\b(' + ck.map(escRe).join('|') + ')\\b', 'gi') : null;
+        stringCache.clear();
+        try { safeScan(); } catch (_) {}
+        return true;
+    }
+
     // 调试句柄（F12 控制台可用 window.__AGY_ZH_DEBUG__.stats() 查看运行状态）
     window.__AGY_ZH_DEBUG__ = {
         version: '1.14.0',
         stats: function () {
             return {
                 active: true,
+                dictVersion: DATA.releaseTag || DATA.version || '',
                 dictSize: Object.keys(DICT).length,
                 cacheSize: stringCache.size,
                 prefixRules: prefixList.length,
@@ -922,6 +965,7 @@
                 observers: observers.length
             };
         },
+        reloadData: reloadData,
         rescan: safeScan,
         translate: translateString,
         translateLabel: translateLabel,

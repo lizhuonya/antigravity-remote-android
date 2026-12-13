@@ -23,6 +23,17 @@
     } catch (_) {}
   }
 
+  function applyHotDictData(data) {
+    if (!data || !data.exact) return;
+    try {
+      const dbg = window.__AGY_ZH_DEBUG__;
+      if (dbg && typeof dbg.reloadData === "function") {
+        dbg.reloadData(data);
+        setTimeout(reportEngineStats, 300);
+      }
+    } catch (_) {}
+  }
+
   function reportEngineStats() {
     if (typeof browser === "undefined" || !browser.runtime) return;
     try {
@@ -33,6 +44,7 @@
           type: "STATS",
           dictSize: s.dictSize || 0,
           count: s.cacheSize || 0,
+          dictVersion: s.dictVersion || "",
           host: host
         }).catch(() => {});
       }
@@ -41,8 +53,11 @@
 
   if (typeof browser !== "undefined" && browser.runtime) {
     browser.runtime.onMessage.addListener((msg) => {
-      if (msg && msg.type === "TRANSLATOR_STATE") {
+      if (!msg) return;
+      if (msg.type === "TRANSLATOR_STATE") {
         syncDisabledFlag(Boolean(msg.enabled));
+      } else if (msg.type === "HOT_DICT_UPDATE" && msg.data) {
+        applyHotDictData(msg.data);
       }
     });
 
@@ -50,6 +65,15 @@
       .then((res) => {
         if (res && typeof res.enabled === "boolean") {
           syncDisabledFlag(res.enabled);
+        }
+        if (res && res.hasHotDict) {
+          return browser.runtime.sendMessage({ type: "GET_HOT_DICT" });
+        }
+        return null;
+      })
+      .then((dictRes) => {
+        if (dictRes && dictRes.data) {
+          applyHotDictData(dictRes.data);
         }
       })
       .catch(() => {});

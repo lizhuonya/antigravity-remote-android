@@ -30,6 +30,7 @@ class ControlSheetDialog(
         fun onTaskAlertToggled(enabled: Boolean)
         fun onTestTaskAlert()
         fun onRequestBatteryWhitelist()
+        fun onUpdateDict()
         fun onCheckUpdate()
         fun onDesktopModeToggled(enabled: Boolean)
         fun onKeepScreenOnToggled(enabled: Boolean)
@@ -78,6 +79,11 @@ class ControlSheetDialog(
         binding.btnOpenLink.setOnClickListener {
             dialog.dismiss()
             showOpenLinkDialog()
+        }
+
+        binding.btnUpdateDict.setOnClickListener {
+            dialog.dismiss()
+            callbacks.onUpdateDict()
         }
 
         binding.btnCheckUpdate.setOnClickListener {

@@ -9,6 +9,8 @@ import org.mozilla.geckoview.WebExtension
  * 负责加载内置的网页实时汉化 WebExtension，并与之进行开关状态同步和状态诊断。
  */
 class TranslatorBridge(
+    private val appContext: android.content.Context,
+    private val prefs: AppPrefs,
     private var enabled: Boolean,
     private val onTaskEvent: ((event: String, title: String, body: String) -> Unit)? = null
 ) {
@@ -49,8 +51,9 @@ class TranslatorBridge(
                                                 if (type == "STATS") {
                                                     val dictSize = message.optInt("dictSize", 0)
                                                     val count = message.optInt("count", 0)
+                                                    val dictVer = prefs.zhDictVersion
                                                     statusSummary = if (enabled) {
-                                                        if (dictSize > 0) "专业汉化 · ${dictSize}词条" else "汉化生效中 · $count"
+                                                        if (dictSize > 0) "汉化 $dictVer · ${dictSize}词" else "汉化生效中 · $count"
                                                     } else {
                                                         "汉化已暂停"
                                                     }
@@ -61,6 +64,8 @@ class TranslatorBridge(
                                                     onTaskEvent?.invoke(event, title, body)
                                                 } else if (type == "READY") {
                                                     pushState(enabled)
+                                                    val extVer = message.optString("hotDictVersion", "")
+                                                    syncLocalOverrideIfNeeded(extVer)
                                                 }
                                             }
                                         }
@@ -98,6 +103,27 @@ class TranslatorBridge(
             statusSummary = "汉化已暂停"
         }
         pushState(newEnabled)
+    }
+
+    fun pushHotDict(version: String, dictJson: String) {
+        val port = nativePort ?: return
+        try {
+            val payload = JSONObject().apply {
+                put("type", "APPLY_HOT_DICT")
+                put("version", version)
+                put("dictJson", dictJson)
+            }
+            port.postMessage(payload)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to push hot dict to extension", e)
+        }
+    }
+
+    private fun syncLocalOverrideIfNeeded(extLoadedVersion: String) {
+        val override = ZhDictUpdater.loadLocalOverride(appContext, prefs) ?: return
+        if (override.version != extLoadedVersion) {
+            pushHotDict(override.version, override.jsonText)
+        }
     }
 
     private fun pushState(state: Boolean) {

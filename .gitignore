@@ -1,4 +1,6 @@
 *.apk
+*.agydelta
+release_dist/
 *.ap_
 *.aab
 *.dex

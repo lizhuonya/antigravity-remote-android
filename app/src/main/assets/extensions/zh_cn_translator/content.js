@@ -301,7 +301,36 @@
       return;
     }
 
-    // 捕获用户主动点击停止按钮，手动停止时不发“已完成”通知；点击发送按钮时提前武装运行态（防发完秒锁屏漏捕）
+    // 发送防重护盾：拦截 GeckoView/网络延迟空窗期内的按钮连点或同文本重复提交
+    let lastSendAt = 0;
+    let lastSendText = "";
+
+    function readComposerText() {
+      try {
+        const ed =
+          document.querySelector(".surface-composer [contenteditable='true']") ||
+          document.querySelector("[data-testid='agent-input-box'] [contenteditable='true']");
+        return ed ? (ed.textContent || "").replace(/\s+/g, " ").trim() : "";
+      } catch (_) {
+        return "";
+      }
+    }
+
+    function shouldBlockDuplicateSend(text) {
+      const now = Date.now();
+      const elapsed = now - lastSendAt;
+      if (elapsed < 700) {
+        return true;
+      }
+      if (text && text === lastSendText && elapsed < 2500) {
+        return true;
+      }
+      lastSendAt = now;
+      lastSendText = text;
+      return false;
+    }
+
+    // 捕获用户主动点击停止按钮，手动停止时不发“已完成”通知；点击发送按钮时防重并提前武装运行态
     document.addEventListener("click", (ev) => {
       const stopTarget = ev.target && ev.target.closest ? ev.target.closest(WORKING_SELECTORS) : null;
       if (stopTarget) {
@@ -311,11 +340,34 @@
       }
       const sendTarget = ev.target && ev.target.closest ? ev.target.closest(SEND_READY_SELECTORS) : null;
       if (sendTarget && !sendTarget.disabled && sendTarget.getAttribute("aria-disabled") !== "true") {
+        const text = readComposerText();
+        if (shouldBlockDuplicateSend(text)) {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          return;
+        }
         sendMsg({
           type: "AGENT_ARMED",
           conversationKey: window.location.href,
           title: document.title || "反重力远程控制"
         });
+      }
+    }, true);
+
+    // 同步防护软键盘/物理键盘 Enter 重复触发提交
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Enter" || ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing) {
+        return;
+      }
+      const editor = ev.target && ev.target.closest
+        ? ev.target.closest(".surface-composer [contenteditable='true'], [data-testid='agent-input-box'] [contenteditable='true']")
+        : null;
+      if (!editor) return;
+      const text = readComposerText();
+      if (!text) return;
+      if (shouldBlockDuplicateSend(text)) {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
       }
     }, true);
 

@@ -11,8 +11,8 @@ android {
         applicationId = "com.antigravity.remote"
         minSdk = 26
         targetSdk = 34
-        versionCode = 30
-        versionName = "2.0.5"
+        versionCode = 31
+        versionName = "2.0.6"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

@@ -11,6 +11,20 @@
     return;
   }
 
+  // ==================== 0. 注入主世界网络层发送去重护盾（拦截 7~15 秒后官方自动重试导致的双发） ====================
+  function injectNetDedupScript() {
+    try {
+      if (typeof browser === "undefined" || !browser.runtime || !browser.runtime.getURL) return;
+      if (document.getElementById("agy-net-dedup-script")) return;
+      const script = document.createElement("script");
+      script.id = "agy-net-dedup-script";
+      script.src = browser.runtime.getURL("net_dedup.js");
+      script.async = false;
+      (document.head || document.documentElement).appendChild(script);
+    } catch (_) {}
+  }
+  injectNetDedupScript();
+
   // ==================== 1. 专业汉化引擎开关同步与状态上报 ====================
   function syncDisabledFlag(enabled) {
     try {
@@ -327,6 +341,13 @@
       }
       lastSendAt = now;
       lastSendText = text;
+      // 同步锚点给主世界 net_dedup.js，用于拦截 7~25 秒内网络波动引发的官方自动重试双发
+      try {
+        if (document.documentElement) {
+          document.documentElement.dataset.agyLastSendAt = String(now);
+          document.documentElement.dataset.agyLastSendText = text.slice(0, 120);
+        }
+      } catch (_) {}
       return false;
     }
 

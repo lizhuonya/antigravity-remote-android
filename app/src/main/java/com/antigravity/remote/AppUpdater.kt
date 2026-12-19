@@ -1,13 +1,30 @@
 package com.antigravity.remote
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.TextUtils
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
+import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
@@ -319,7 +336,182 @@ object AppUpdater {
         }
     }
 
+    private fun dp(context: Context, value: Int): Int {
+        return TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value.toFloat(),
+            context.resources.displayMetrics
+        ).toInt()
+    }
+
+    private fun roundedDrawable(
+        context: Context,
+        fillColor: Int,
+        strokeColor: Int = Color.TRANSPARENT,
+        radiusDp: Float = 16f,
+        strokeWidthDp: Float = 1f
+    ): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP,
+                radiusDp,
+                context.resources.displayMetrics
+            )
+            setColor(fillColor)
+            if (strokeColor != Color.TRANSPARENT && strokeWidthDp > 0f) {
+                val strokePx = TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_DIP,
+                    strokeWidthDp,
+                    context.resources.displayMetrics
+                ).toInt().coerceAtLeast(1)
+                setStroke(strokePx, strokeColor)
+            }
+        }
+    }
+
+    private fun rippleRoundedDrawable(
+        context: Context,
+        fillColor: Int,
+        strokeColor: Int = Color.TRANSPARENT,
+        radiusDp: Float = 22f,
+        strokeWidthDp: Float = 1f,
+        rippleColor: Int
+    ): RippleDrawable {
+        val content = roundedDrawable(context, fillColor, strokeColor, radiusDp, strokeWidthDp)
+        val mask = roundedDrawable(context, Color.WHITE, Color.TRANSPARENT, radiusDp, 0f)
+        return RippleDrawable(ColorStateList.valueOf(rippleColor), content, mask)
+    }
+
+    private class MaxHeightScrollView(
+        context: Context,
+        private val maxHeightPx: Int
+    ) : ScrollView(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val clampedHeightSpec = View.MeasureSpec.makeMeasureSpec(maxHeightPx, View.MeasureSpec.AT_MOST)
+            super.onMeasure(widthMeasureSpec, clampedHeightSpec)
+        }
+    }
+
+    private fun appendInlineFormatted(
+        sb: SpannableStringBuilder,
+        text: String
+    ) {
+        val cleaned = text.replace("`", "")
+        var idx = 0
+        while (idx < cleaned.length) {
+            val start = cleaned.indexOf("**", idx)
+            if (start < 0) {
+                sb.append(cleaned.substring(idx))
+                break
+            }
+            val end = cleaned.indexOf("**", start + 2)
+            if (end < 0) {
+                sb.append(cleaned.substring(idx))
+                break
+            }
+            sb.append(cleaned.substring(idx, start))
+            val boldStart = sb.length
+            sb.append(cleaned.substring(start + 2, end))
+            if (sb.length > boldStart) {
+                sb.setSpan(
+                    StyleSpan(Typeface.BOLD),
+                    boldStart,
+                    sb.length,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
+            idx = end + 2
+        }
+    }
+
+    private fun formatReleaseNotes(
+        raw: String,
+        palette: AppThemeManager.ThemePalette
+    ): CharSequence {
+        val sb = SpannableStringBuilder()
+        val lines = raw.replace("\r\n", "\n").split('\n')
+        var lastWasBlank = true
+        for (rawLine in lines) {
+            val trimmedEnd = rawLine.trimEnd()
+            val trimmed = trimmedEnd.trim()
+            if (trimmed.isEmpty()) {
+                if (!lastWasBlank && sb.isNotEmpty()) {
+                    sb.append('\n')
+                    lastWasBlank = true
+                }
+                continue
+            }
+            if (sb.isNotEmpty() && !lastWasBlank) {
+                sb.append('\n')
+            }
+            when {
+                trimmed.startsWith("#") -> {
+                    val headingText = trimmed.trimStart('#').trim()
+                    if (headingText.isNotEmpty()) {
+                        if (sb.isNotEmpty() && sb[sb.length - 1] != '\n') {
+                            sb.append('\n')
+                        } else if (sb.length >= 2 && sb[sb.length - 1] == '\n' && sb[sb.length - 2] != '\n') {
+                            sb.append('\n')
+                        }
+                        val hStart = sb.length
+                        appendInlineFormatted(sb, headingText)
+                        if (sb.length > hStart) {
+                            sb.setSpan(
+                                StyleSpan(Typeface.BOLD),
+                                hStart,
+                                sb.length,
+                                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                            )
+                            sb.setSpan(
+                                ForegroundColorSpan(palette.accent),
+                                hStart,
+                                sb.length,
+                                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                            )
+                        }
+                        lastWasBlank = false
+                    }
+                }
+                trimmedEnd.startsWith("  - ") || trimmedEnd.startsWith("  * ") || trimmedEnd.startsWith("\t- ") -> {
+                    val itemText = trimmed.removePrefix("-").removePrefix("*").trim()
+                    sb.append("  ◦ ")
+                    appendInlineFormatted(sb, itemText)
+                    lastWasBlank = false
+                }
+                trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
+                    val itemText = trimmed.substring(2).trim()
+                    sb.append("• ")
+                    appendInlineFormatted(sb, itemText)
+                    lastWasBlank = false
+                }
+                else -> {
+                    appendInlineFormatted(sb, trimmed)
+                    lastWasBlank = false
+                }
+            }
+        }
+        return if (sb.isEmpty()) "包含体验优化与问题修复。" else sb
+    }
+
+    private fun extractReleaseSubtitle(currentVer: String, release: ReleaseInfo): String {
+        val base = "v$currentVer → v${release.versionName}"
+        val cleanedTitle = release.title.trim()
+            .removePrefix("v${release.versionName}")
+            .removePrefix("V${release.versionName}")
+            .removePrefix(release.tagName)
+            .trim()
+            .trimStart('-', '—', '·', ':', '：')
+            .trim()
+        return if (cleanedTitle.isNotEmpty() && !cleanedTitle.equals(release.versionName, ignoreCase = true)) {
+            "$base · $cleanedTitle"
+        } else {
+            base
+        }
+    }
+
     private fun showUpdateDialog(activity: Activity, currentVer: String, release: ReleaseInfo) {
+        val palette = AppThemeManager.resolve(activity, AppPrefs(activity).themeId)
         val fullMb = if (release.sizeBytes > 0) {
             String.format("%.1f MB", release.sizeBytes / (1024.0 * 1024.0))
         } else {
@@ -327,8 +519,9 @@ object AppUpdater {
         }
         val cachedApk = release.cachedApkFile
         val patch = release.matchedPatch
-        val sizeLine = when {
-            cachedApk != null -> "✅ 安装包已下载就绪（$fullMb），无需重复下载"
+        val isHighlighted = cachedApk != null || patch != null
+        val badgeText = when {
+            cachedApk != null -> "✅ 安装包已就绪（$fullMb），无需重复下载"
             patch != null -> {
                 val patchMb = String.format("%.2f MB", patch.patchSizeBytes / (1024.0 * 1024.0))
                 val savedPct = if (release.sizeBytes > 0) {
@@ -336,19 +529,9 @@ object AppUpdater {
                 } else {
                     90
                 }
-                "⚡ 极速增量更新：仅需下载 $patchMb（整包 $fullMb，省流 $savedPct%）"
+                "⚡ 极速增量更新 · $patchMb（省流 $savedPct%）"
             }
-            else -> "安装包大小：$fullMb"
-        }
-
-        val message = buildString {
-            append("当前版本：v$currentVer → 最新版本：v${release.versionName}\n")
-            append("$sizeLine\n")
-            if (cachedApk == null && patch == null && release.deltaFallbackHint.isNotBlank()) {
-                append("${release.deltaFallbackHint}\n")
-            }
-            append("\n")
-            append(release.notes.trim())
+            else -> "📦 完整安装包 · $fullMb"
         }
 
         val positiveLabel = when {
@@ -357,31 +540,240 @@ object AppUpdater {
             else -> "立即下载安装"
         }
 
-        MaterialAlertDialogBuilder(activity)
-            .setTitle("发现新版本：${release.title}")
-            .setMessage(message)
-            .setPositiveButton(positiveLabel) { _, _ ->
+        val rippleNeutral = if (palette.isLight) Color.argb(32, 0, 0, 0) else Color.argb(48, 255, 255, 255)
+        val rippleAccent = if (palette.isLight) Color.argb(48, 255, 255, 255) else Color.argb(56, 0, 0, 0)
+
+        val rootCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = dp(activity, 20)
+            setPadding(pad, pad, pad, pad)
+            background = roundedDrawable(activity, palette.sheetGlassBg, palette.sheetStroke, radiusDp = 24f, strokeWidthDp = 1f)
+        }
+
+        // 1. 顶部标题行
+        val headerRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val titleView = TextView(activity).apply {
+            text = "发现新版本"
+            setTextColor(palette.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val browserLink = TextView(activity).apply {
+            text = "浏览器查看 ↗"
+            setTextColor(palette.accent)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setPadding(dp(activity, 8), dp(activity, 4), dp(activity, 4), dp(activity, 4))
+            background = rippleRoundedDrawable(activity, Color.TRANSPARENT, radiusDp = 10f, rippleColor = rippleNeutral)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                try {
+                    activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.htmlUrl)))
+                } catch (_: Exception) {}
+            }
+        }
+        headerRow.addView(titleView)
+        headerRow.addView(browserLink)
+        rootCard.addView(headerRow)
+
+        // 2. 版本副标题
+        val subtitleView = TextView(activity).apply {
+            text = extractReleaseSubtitle(currentVer, release)
+            setTextColor(palette.textSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(activity, 6)
+            }
+        }
+        rootCard.addView(subtitleView)
+
+        // 3. 升级方式信息胶囊
+        val badgeView = TextView(activity).apply {
+            text = badgeText
+            setTextColor(if (isHighlighted) palette.accent else palette.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            if (isHighlighted) typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(activity, 12), dp(activity, 9), dp(activity, 12), dp(activity, 9))
+            background = roundedDrawable(
+                activity,
+                if (isHighlighted) palette.pillSelectedBg else palette.pillBg,
+                palette.cardStroke,
+                radiusDp = 12f,
+                strokeWidthDp = 1f
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(activity, 12)
+            }
+        }
+        rootCard.addView(badgeView)
+
+        if (cachedApk == null && patch == null && release.deltaFallbackHint.isNotBlank()) {
+            val hintView = TextView(activity).apply {
+                text = release.deltaFallbackHint
+                setTextColor(palette.textSecondary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setPadding(dp(activity, 2), 0, dp(activity, 2), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = dp(activity, 6)
+                }
+            }
+            rootCard.addView(hintView)
+        }
+
+        // 4. 中间限高可滚动更新日志区
+        val notesCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedDrawable(activity, palette.cardBg, palette.cardStroke, radiusDp = 14f, strokeWidthDp = 1f)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(activity, 12)
+            }
+        }
+        val maxNotesHeight = (activity.resources.displayMetrics.heightPixels * 0.42f).toInt()
+        val scrollView = MaxHeightScrollView(activity, maxNotesHeight).apply {
+            isVerticalScrollBarEnabled = true
+            isScrollbarFadingEnabled = false
+            scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val notesView = TextView(activity).apply {
+            text = formatReleaseNotes(release.notes.trim(), palette)
+            setTextColor(palette.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setLineSpacing(0f, 1.35f)
+            setPadding(dp(activity, 14), dp(activity, 12), dp(activity, 14), dp(activity, 12))
+        }
+        scrollView.addView(notesView)
+        notesCard.addView(scrollView)
+        rootCard.addView(notesCard)
+
+        // 5. 底部固定操作栏
+        val buttonRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(activity, 16)
+            }
+        }
+
+        val dialog = MaterialAlertDialogBuilder(activity)
+            .setView(rootCard)
+            .create()
+
+        val btnLater = TextView(activity).apply {
+            text = "稍后再说"
+            setTextColor(palette.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            background = rippleRoundedDrawable(
+                activity,
+                palette.pillBg,
+                palette.cardStroke,
+                radiusDp = 22f,
+                strokeWidthDp = 1f,
+                rippleColor = rippleNeutral
+            )
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(0, dp(activity, 44), 1f)
+            setOnClickListener {
+                dialog.dismiss()
+            }
+        }
+
+        val spacer = View(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(activity, 10), 1)
+        }
+
+        val btnAction = TextView(activity).apply {
+            text = positiveLabel
+            setTextColor(palette.onAccent)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            background = rippleRoundedDrawable(
+                activity,
+                palette.accent,
+                radiusDp = 22f,
+                strokeWidthDp = 0f,
+                rippleColor = rippleAccent
+            )
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(0, dp(activity, 44), 1.35f)
+            setOnClickListener {
+                dialog.dismiss()
                 if (cachedApk != null && cachedApk.exists()) {
                     installApk(activity, cachedApk)
                 } else {
                     startDownloadAndInstall(activity, release)
                 }
             }
-            .setNeutralButton("浏览器打开") { _, _ ->
-                try {
-                    activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.htmlUrl)))
-                } catch (_: Exception) {}
-            }
-            .setNegativeButton("稍后再说", null)
-            .show()
+        }
+
+        buttonRow.addView(btnLater)
+        buttonRow.addView(spacer)
+        buttonRow.addView(btnAction)
+        rootCard.addView(buttonRow)
+
+        dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            val targetWidth = (activity.resources.displayMetrics.widthPixels * 0.90f)
+                .toInt()
+                .coerceAtMost(dp(activity, 420))
+            setLayout(targetWidth, WindowManager.LayoutParams.WRAP_CONTENT)
+        }
     }
 
     private fun startDownloadAndInstall(activity: Activity, release: ReleaseInfo) {
         val cancelled = AtomicBoolean(false)
+        val palette = AppThemeManager.resolve(activity, AppPrefs(activity).themeId)
+        val rippleNeutral = if (palette.isLight) Color.argb(32, 0, 0, 0) else Color.argb(48, 255, 255, 255)
 
-        val container = LinearLayout(activity).apply {
+        val rootCard = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(56, 36, 56, 16)
+            val pad = dp(activity, 20)
+            setPadding(pad, pad, pad, pad)
+            background = roundedDrawable(activity, palette.sheetGlassBg, palette.sheetStroke, radiusDp = 24f, strokeWidthDp = 1f)
+        }
+        val titleView = TextView(activity).apply {
+            text = "正在更新至 v${release.versionName}"
+            setTextColor(palette.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            typeface = Typeface.DEFAULT_BOLD
         }
         val progressBar = ProgressBar(
             activity,
@@ -391,23 +783,83 @@ object AppUpdater {
             max = 100
             progress = 0
             isIndeterminate = false
+            progressTintList = ColorStateList.valueOf(palette.accent)
+            indeterminateTintList = ColorStateList.valueOf(palette.accent)
+            progressBackgroundTintList = ColorStateList.valueOf(palette.pillBg)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(activity, 18)
+            }
         }
         val statusText = TextView(activity).apply {
             text = "正在连接 GitHub..."
-            setPadding(0, 20, 0, 0)
+            setTextColor(palette.textSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             gravity = Gravity.CENTER_HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(activity, 10)
+            }
         }
-        container.addView(progressBar)
-        container.addView(statusText)
 
         val progressDialog = MaterialAlertDialogBuilder(activity)
-            .setTitle("正在更新至 v${release.versionName}")
-            .setView(container)
+            .setView(rootCard)
             .setCancelable(false)
-            .setNegativeButton("取消") { _, _ ->
-                cancelled.set(true)
+            .create()
+
+        val btnRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(activity, 18)
             }
-            .show()
+        }
+        val btnCancel = TextView(activity).apply {
+            text = "取消"
+            setTextColor(palette.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(activity, 24), 0, dp(activity, 24), 0)
+            background = rippleRoundedDrawable(
+                activity,
+                palette.pillBg,
+                palette.cardStroke,
+                radiusDp = 20f,
+                strokeWidthDp = 1f,
+                rippleColor = rippleNeutral
+            )
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(activity, 40))
+            setOnClickListener {
+                cancelled.set(true)
+                progressDialog.dismiss()
+            }
+        }
+        btnRow.addView(btnCancel)
+
+        rootCard.addView(titleView)
+        rootCard.addView(progressBar)
+        rootCard.addView(statusText)
+        rootCard.addView(btnRow)
+
+        progressDialog.show()
+        progressDialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            val targetWidth = (activity.resources.displayMetrics.widthPixels * 0.90f)
+                .toInt()
+                .coerceAtMost(dp(activity, 420))
+            setLayout(targetWidth, WindowManager.LayoutParams.WRAP_CONTENT)
+        }
 
         ioExecutor.execute {
             val updateDir = File(activity.cacheDir, "updates").apply { mkdirs() }

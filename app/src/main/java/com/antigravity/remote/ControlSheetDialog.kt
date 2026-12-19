@@ -39,6 +39,7 @@ class ControlSheetDialog(
         fun onRefresh()
         fun onGoHome()
         fun onLoadCustomUrl(url: String)
+        fun onVoiceInput()
         fun onThemeChanged(themeId: String)
         fun onFontScaleChanged(fontScaleMode: String)
         fun onZhCnToggled(enabled: Boolean)
@@ -52,6 +53,7 @@ class ControlSheetDialog(
         fun onKeepScreenOnToggled(enabled: Boolean)
         fun onToggleFabVisibility()
         fun onClearDataAndRelogin()
+        fun onSheetDismissed()
     }
 
     private fun dp(v: Float): Float = v * context.resources.displayMetrics.density
@@ -156,6 +158,8 @@ class ControlSheetDialog(
                 btn.background = makeRoundedBg(p.cardBg, p.cardStroke, radiusDp = 12f)
                 btn.setTextColor(p.textPrimary)
             }
+            binding.btnVoiceInput.background = makeRoundedBg(p.pillSelectedBg, p.accent, radiusDp = 12f)
+            binding.btnVoiceInput.setTextColor(p.accent)
 
             listOf(binding.tvGroupAppearance, binding.tvGroupSwitches, binding.tvGroupTools).forEach {
                 it.setTextColor(p.textSecondary)
@@ -261,6 +265,10 @@ class ControlSheetDialog(
             dialog.dismiss()
             showOpenLinkDialog()
         }
+        bindPressable(binding.btnVoiceInput) {
+            dialog.dismiss()
+            binding.root.postDelayed({ callbacks.onVoiceInput() }, 120L)
+        }
 
         fun selectTheme(themeId: String) {
             if (prefs.themeId == themeId) return
@@ -335,6 +343,9 @@ class ControlSheetDialog(
                 .show()
         }
 
+        dialog.setOnDismissListener {
+            callbacks.onSheetDismissed()
+        }
         dialog.show()
     }
 

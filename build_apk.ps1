@@ -9,15 +9,15 @@ Write-Host "开始编译反重力远程控制 APK..."
 if ($LASTEXITCODE -eq 0) {
     $apk = Join-Path $PSScriptRoot "app\build\outputs\apk\release\app-release.apk"
     if (Test-Path $apk) {
-        $out = Join-Path $PSScriptRoot "反重力远程控制-v2.0.6-arm64.apk"
+        $out = Join-Path $PSScriptRoot "反重力远程控制-v2.1.0-arm64.apk"
         Copy-Item -Force $apk $out
         Write-Host "编译成功！APK 位置：$out"
 
-        # 自动清理历史旧版 APK（仅保留最新 2 个用于生成下版增量补丁，避免占用磁盘）
+        # 自动清理历史旧版 APK（仅保留最新 3 个用于生成最近两版的多基线增量补丁，避免跳版本兜底下载整包）
         Get-ChildItem -Path $PSScriptRoot -Filter "AntigravityRemote-*-arm64.apk" -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
         $oldApks = Get-ChildItem -Path $PSScriptRoot -Filter "反重力远程控制-v*-arm64.apk" -File -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending |
-            Select-Object -Skip 2
+            Select-Object -Skip 3
         if ($oldApks) {
             $oldApks | Remove-Item -Force -ErrorAction SilentlyContinue
             Write-Host ("已自动清理 {0} 个历史旧版 APK" -f $oldApks.Count)

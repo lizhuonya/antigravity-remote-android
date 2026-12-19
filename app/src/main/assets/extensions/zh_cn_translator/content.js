@@ -65,6 +65,155 @@
     } catch (_) {}
   }
 
+  let voiceToastEl = null;
+  let voiceToastTimer = null;
+
+  function showVoiceMiniToast(text) {
+    if (!document.body || !text) return;
+    if (!voiceToastEl || !voiceToastEl.isConnected) {
+      const existing = document.getElementById("agy-mini-toast");
+      if (existing) {
+        voiceToastEl = existing;
+      } else {
+        const el = document.createElement("div");
+        el.id = "agy-mini-toast";
+        el.style.setProperty("position", "fixed", "important");
+        el.style.setProperty("left", "50%", "important");
+        el.style.setProperty("bottom", "124px", "important");
+        el.style.setProperty("transform", "translateX(-50%)", "important");
+        el.style.setProperty("z-index", "2147483641", "important");
+        el.style.setProperty("pointer-events", "none", "important");
+        el.style.setProperty("padding", "7px 14px", "important");
+        el.style.setProperty("border-radius", "999px", "important");
+        el.style.setProperty("font-size", "12px", "important");
+        el.style.setProperty("font-weight", "600", "important");
+        el.style.setProperty("max-width", "86vw", "important");
+        el.style.setProperty("overflow", "hidden", "important");
+        el.style.setProperty("text-overflow", "ellipsis", "important");
+        el.style.setProperty("white-space", "nowrap", "important");
+        el.style.setProperty("box-shadow", "0 6px 20px rgba(0, 0, 0, 0.24)", "important");
+        el.style.setProperty("transition", "opacity 180ms ease", "important");
+        document.body.appendChild(el);
+        voiceToastEl = el;
+      }
+    }
+    const rootStyle = document.documentElement.style;
+    const isLight = rootStyle.getPropertyValue("color-scheme") === "light";
+    const bg = rootStyle.getPropertyValue("--mat-sys-primary") || (isLight ? "#2A63C8" : "#7AA8F8");
+    const fg = rootStyle.getPropertyValue("--mat-sys-on-primary") || (isLight ? "#FFFFFF" : "#0D1B33");
+    voiceToastEl.textContent = text;
+    voiceToastEl.style.setProperty("background-color", bg, "important");
+    voiceToastEl.style.setProperty("color", fg, "important");
+    voiceToastEl.style.setProperty("opacity", "0.96", "important");
+    if (voiceToastTimer) clearTimeout(voiceToastTimer);
+    voiceToastTimer = setTimeout(() => {
+      if (voiceToastEl) voiceToastEl.style.setProperty("opacity", "0", "important");
+    }, 1600);
+  }
+
+  function findVisibleComposerEditor() {
+    if (!document.body) return null;
+    const selectors = [
+      ".surface-composer [contenteditable='true']",
+      "[data-testid='agent-input-box'] [contenteditable='true']",
+      "[contenteditable='true']",
+      ".surface-composer textarea",
+      "textarea",
+      "input[type='text']",
+      "input:not([type])"
+    ];
+    for (let s = 0; s < selectors.length; s++) {
+      const list = document.body.querySelectorAll(selectors[s]);
+      for (let i = 0; i < list.length; i++) {
+        const el = list[i];
+        if (!el || el.disabled || el.readOnly) continue;
+        if (isElementVisible(el)) return el;
+      }
+    }
+    return null;
+  }
+
+  function insertVoiceTextIntoComposer(rawText) {
+    const text = String(rawText || "").trim();
+    if (!text) return false;
+    const editor = findVisibleComposerEditor();
+    if (!editor) return false;
+
+    try {
+      editor.focus({ preventScroll: false });
+    } catch (_) {
+      try { editor.focus(); } catch (__) {}
+    }
+
+    const tag = (editor.tagName || "").toUpperCase();
+    if (tag === "TEXTAREA" || tag === "INPUT") {
+      const proto = tag === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+      const prev = editor.value || "";
+      const needSpace = prev.length > 0 && /[A-Za-z0-9]$/.test(prev) && /^[A-Za-z0-9]/.test(text);
+      const next = prev + (needSpace ? " " : "") + text;
+      if (setter) {
+        setter.call(editor, next);
+      } else {
+        editor.value = next;
+      }
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+      editor.dispatchEvent(new Event("change", { bubbles: true }));
+      try { editor.setSelectionRange(next.length, next.length); } catch (_) {}
+    } else {
+      const prev = editor.textContent || "";
+      const needSpace = prev.length > 0 && /[A-Za-z0-9]$/.test(prev) && /^[A-Za-z0-9]/.test(text);
+      const finalText = (needSpace ? " " : "") + text;
+
+      try {
+        const sel = window.getSelection();
+        if (sel) {
+          const range = document.createRange();
+          range.selectNodeContents(editor);
+          range.collapse(false);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+      } catch (_) {}
+
+      const beforeLen = prev.length;
+      let inserted = false;
+      try {
+        inserted = document.execCommand("insertText", false, finalText);
+      } catch (_) {}
+
+      const afterLen = (editor.textContent || "").length;
+      if (!inserted || afterLen <= beforeLen) {
+        try {
+          editor.dispatchEvent(new InputEvent("beforeinput", {
+            bubbles: true,
+            cancelable: true,
+            inputType: "insertText",
+            data: finalText
+          }));
+        } catch (_) {}
+        try {
+          editor.appendChild(document.createTextNode(finalText));
+        } catch (_) {
+          editor.textContent = prev + finalText;
+        }
+        editor.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    }
+
+    // 输入框强调色微光反馈
+    const composer = editor.closest ? editor.closest(".surface-composer") : null;
+    if (composer) {
+      const accent = document.documentElement.style.getPropertyValue("--mat-sys-primary") || "#7AA8F8";
+      composer.style.setProperty("box-shadow", `0 0 0 2px ${accent}`, "important");
+      setTimeout(() => {
+        composer.style.removeProperty("box-shadow");
+      }, 750);
+    }
+    showVoiceMiniToast("已填入语音文字");
+    return true;
+  }
+
   if (typeof browser !== "undefined" && browser.runtime) {
     browser.runtime.onMessage.addListener((msg) => {
       if (!msg) return;
@@ -72,6 +221,14 @@
         syncDisabledFlag(Boolean(msg.enabled));
       } else if (msg.type === "HOT_DICT_UPDATE" && msg.data) {
         applyHotDictData(msg.data);
+      } else if (msg.type === "INSERT_VOICE_TEXT" && msg.text) {
+        if (insertVoiceTextIntoComposer(msg.text)) {
+          browser.runtime.sendMessage({
+            type: "VOICE_TEXT_ACK",
+            requestId: msg.requestId || "",
+            handled: true
+          }).catch(() => {});
+        }
       }
     });
 

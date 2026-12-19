@@ -3,17 +3,26 @@ package com.antigravity.remote
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
 import android.webkit.MimeTypeMap
 import android.widget.EditText
 import android.widget.Toast
@@ -24,6 +33,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -48,6 +58,27 @@ class MainActivity : AppCompatActivity() {
     private lateinit var prefs: AppPrefs
     private lateinit var geckoSession: GeckoSession
     private lateinit var translatorBridge: TranslatorBridge
+    private lateinit var voiceInputHelper: VoiceInputHelper
+
+    private var pendingAudioGrantedAction: (() -> Unit)? = null
+    private var pendingGeckoAudioCallback: GeckoSession.PermissionDelegate.Callback? = null
+
+    // 贴边半隐悬浮球状态机
+    private val fabHandler = Handler(Looper.getMainLooper())
+    private var fabIsCollapsed: Boolean = false
+    private var fabIsDragging: Boolean = false
+    private var fabLongPressTriggered: Boolean = false
+    private var fabSheetOpen: Boolean = false
+    private var fabInitializedPosition: Boolean = false
+    private val fabCollapseRunnable = Runnable { collapseFabToEdge(animate = true) }
+    private val fabLongPressRunnable = Runnable {
+        if (!fabIsDragging && !fabSheetOpen && ::voiceInputHelper.isInitialized) {
+            fabLongPressTriggered = true
+            binding.fabMenu.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            expandFab(scheduleAutoCollapse = true)
+            voiceInputHelper.start()
+        }
+    }
 
     private var currentUrl: String = AppPrefs.DEFAULT_URL
     private var canGoBack: Boolean = false
@@ -169,12 +200,46 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+    private val voiceIntentLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (::voiceInputHelper.isInitialized) {
+                voiceInputHelper.handleActivityResult(result.resultCode, result.data)
+            }
+        }
+
+    private val audioPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val geckoCb = pendingGeckoAudioCallback
+            pendingGeckoAudioCallback = null
+            if (geckoCb != null) {
+                if (granted) geckoCb.grant() else geckoCb.reject()
+            }
+
+            val action = pendingAudioGrantedAction
+            pendingAudioGrantedAction = null
+            if (granted) {
+                action?.invoke()
+            } else if (action != null) {
+                Toast.makeText(this, "未授予麦克风权限，无法使用语音输入", Toast.LENGTH_SHORT).show()
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
         prefs = AppPrefs(this)
+        voiceInputHelper = VoiceInputHelper(
+            activity = this,
+            prefs = prefs,
+            launchRecognizerIntent = { intent -> voiceIntentLauncher.launch(intent) },
+            requestAudioPermission = { onGranted ->
+                pendingAudioGrantedAction = onGranted
+                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            },
+            onTextRecognized = { text -> deliverVoiceTextToWeb(text) }
+        )
         setupEdgeToEdge()
         applyActiveTheme(pushToWeb = false)
         applyScreenOnFlag(prefs.keepScreenOn)
@@ -478,6 +543,28 @@ class MainActivity : AppCompatActivity() {
                     GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
                 )
             }
+
+            override fun onAndroidPermissionsRequest(
+                session: GeckoSession,
+                permissions: Array<out String>?,
+                callback: GeckoSession.PermissionDelegate.Callback
+            ) {
+                val needAudio = permissions?.any { it == Manifest.permission.RECORD_AUDIO } == true
+                if (!needAudio) {
+                    callback.grant()
+                    return
+                }
+                val alreadyGranted = ContextCompat.checkSelfPermission(
+                    this@MainActivity,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (alreadyGranted) {
+                    callback.grant()
+                } else {
+                    pendingGeckoAudioCallback = callback
+                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            }
         }
 
         // 完整实现 PromptDelegate：支持手机文件/图片上传 + 原生提示/确认/输入/下拉选择弹窗
@@ -625,40 +712,248 @@ class MainActivity : AppCompatActivity() {
         binding.geckoView.setSession(geckoSession)
     }
 
+    private fun dp(v: Float): Float = v * resources.displayMetrics.density
+
+    private fun styleFabAppearance(dockLeft: Boolean, collapsed: Boolean) {
+        val fab = binding.fabMenu
+        val palette = AppThemeManager.resolve(this, prefs.themeId)
+        val fill = if (collapsed) {
+            ColorUtils.setAlphaComponent(palette.sheetGlassBg, 210)
+        } else {
+            palette.sheetGlassBg
+        }
+        val stroke = ColorUtils.setAlphaComponent(palette.accent, if (collapsed) 190 else 155)
+        val rFull = dp(20f)
+        val rEdge = dp(5f)
+        val radii = when {
+            !collapsed -> floatArrayOf(rFull, rFull, rFull, rFull, rFull, rFull, rFull, rFull)
+            dockLeft -> floatArrayOf(rEdge, rEdge, rFull, rFull, rFull, rFull, rEdge, rEdge)
+            else -> floatArrayOf(rFull, rFull, rEdge, rEdge, rEdge, rEdge, rFull, rFull)
+        }
+        fab.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(fill)
+            cornerRadii = radii
+            setStroke(dp(1.25f).toInt().coerceAtLeast(1), stroke)
+        }
+        fab.imageTintList = ColorStateList.valueOf(palette.textPrimary)
+    }
+
+    private fun updateFabGestureExclusion() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val fab = binding.fabMenu
+            if (fab.width > 0 && fab.height > 0 && fab.visibility == View.VISIBLE) {
+                ViewCompat.setSystemGestureExclusionRects(fab, listOf(Rect(0, 0, fab.width, fab.height)))
+            } else {
+                ViewCompat.setSystemGestureExclusionRects(fab, emptyList())
+            }
+        }
+    }
+
+    private fun calcFabExpandedX(dockLeft: Boolean): Float {
+        val parentW = binding.rootContainer.width
+        val fabW = binding.fabMenu.width
+        val margin = dp(8f)
+        return if (dockLeft) margin else (parentW - fabW - margin).coerceAtLeast(0f)
+    }
+
+    private fun calcFabCollapsedX(dockLeft: Boolean): Float {
+        val parentW = binding.rootContainer.width
+        val fabW = binding.fabMenu.width
+        // 贴边藏入约 56% 宽度，仅露出 ~18dp 精致细胶囊条，不遮正文且仍易点按
+        return if (dockLeft) -fabW * 0.56f else parentW - fabW * 0.44f
+    }
+
+    private fun calcFabClampedY(yRatio: Float): Float {
+        val parentH = binding.rootContainer.height
+        val fabH = binding.fabMenu.height
+        val pad = dp(12f)
+        val maxY = (parentH - fabH - pad).coerceAtLeast(pad)
+        return (parentH * yRatio - fabH / 2f).coerceIn(pad, maxY)
+    }
+
+    private fun cancelFabAutoCollapse() {
+        fabHandler.removeCallbacks(fabCollapseRunnable)
+    }
+
+    private fun scheduleFabAutoCollapse(delayMs: Long = 2200L) {
+        cancelFabAutoCollapse()
+        if (prefs.fabHidden || fabIsDragging || fabSheetOpen) return
+        fabHandler.postDelayed(fabCollapseRunnable, delayMs)
+    }
+
+    private fun expandFab(scheduleAutoCollapse: Boolean) {
+        val fab = binding.fabMenu
+        if (fab.width <= 0 || binding.rootContainer.width <= 0) return
+        cancelFabAutoCollapse()
+        fabIsCollapsed = false
+        styleFabAppearance(prefs.fabDockLeft, collapsed = false)
+        fab.animate().cancel()
+        fab.animate()
+            .x(calcFabExpandedX(prefs.fabDockLeft))
+            .y(calcFabClampedY(prefs.fabYRatio))
+            .scaleX(1f)
+            .scaleY(1f)
+            .alpha(0.90f)
+            .setDuration(200L)
+            .setInterpolator(DecelerateInterpolator())
+            .withEndAction { updateFabGestureExclusion() }
+            .start()
+        if (scheduleAutoCollapse) {
+            scheduleFabAutoCollapse()
+        }
+    }
+
+    private fun collapseFabToEdge(animate: Boolean) {
+        val fab = binding.fabMenu
+        if (prefs.fabHidden || fabIsDragging || fabSheetOpen) return
+        if (fab.width <= 0 || binding.rootContainer.width <= 0) return
+        fabIsCollapsed = true
+        styleFabAppearance(prefs.fabDockLeft, collapsed = true)
+        val targetX = calcFabCollapsedX(prefs.fabDockLeft)
+        val targetY = calcFabClampedY(prefs.fabYRatio)
+        fab.animate().cancel()
+        if (animate) {
+            fab.animate()
+                .x(targetX)
+                .y(targetY)
+                .scaleX(1f)
+                .scaleY(0.88f)
+                .alpha(0.42f)
+                .setDuration(260L)
+                .setInterpolator(DecelerateInterpolator())
+                .withEndAction { updateFabGestureExclusion() }
+                .start()
+        } else {
+            fab.x = targetX
+            fab.y = targetY
+            fab.scaleX = 1f
+            fab.scaleY = 0.88f
+            fab.alpha = 0.42f
+            updateFabGestureExclusion()
+        }
+    }
+
+    private fun snapFabToNearestEdge(centerX: Float, currentY: Float) {
+        val parentW = binding.rootContainer.width
+        val parentH = binding.rootContainer.height
+        val fab = binding.fabMenu
+        if (parentW <= 0 || parentH <= 0) return
+
+        val dockLeft = centerX < parentW / 2f
+        val yRatio = ((currentY + fab.height / 2f) / parentH.toFloat()).coerceIn(0.08f, 0.88f)
+        prefs.fabDockLeft = dockLeft
+        prefs.fabYRatio = yRatio
+
+        fabIsCollapsed = false
+        styleFabAppearance(dockLeft, collapsed = false)
+        fab.animate().cancel()
+        fab.animate()
+            .x(calcFabExpandedX(dockLeft))
+            .y(calcFabClampedY(yRatio))
+            .scaleX(1f)
+            .scaleY(1f)
+            .alpha(0.90f)
+            .setDuration(220L)
+            .setInterpolator(DecelerateInterpolator())
+            .withEndAction { updateFabGestureExclusion() }
+            .start()
+        scheduleFabAutoCollapse()
+    }
+
+    private fun deliverVoiceTextToWeb(text: String) {
+        if (!::translatorBridge.isInitialized) {
+            copyVoiceTextFallback(text)
+            return
+        }
+        translatorBridge.insertVoiceText(text) { handled ->
+            if (!handled) {
+                copyVoiceTextFallback(text)
+            }
+        }
+    }
+
+    private fun copyVoiceTextFallback(text: String) {
+        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("语音输入", text))
+        Toast.makeText(this, "未找到输入框，已复制：$text", Toast.LENGTH_SHORT).show()
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun setupFloatingButton() {
         val fab = binding.fabMenu
         fab.visibility = if (prefs.fabHidden) View.GONE else View.VISIBLE
+        styleFabAppearance(prefs.fabDockLeft, collapsed = false)
+
+        // 布局就绪/软键盘弹起/旋转屏幕时自动按记忆位置停靠，绝不越界
+        binding.rootContainer.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val w = right - left
+            val h = bottom - top
+            val sizeChanged = (w != oldRight - oldLeft) || (h != oldBottom - oldTop)
+            if (w <= 0 || h <= 0 || fab.width <= 0 || fabIsDragging) return@addOnLayoutChangeListener
+            if (!fabInitializedPosition) {
+                fabInitializedPosition = true
+                fab.x = calcFabExpandedX(prefs.fabDockLeft)
+                fab.y = calcFabClampedY(prefs.fabYRatio)
+                fab.alpha = 0.90f
+                updateFabGestureExclusion()
+                scheduleFabAutoCollapse(2200L)
+            } else if (sizeChanged) {
+                if (fabIsCollapsed && !fabSheetOpen) {
+                    collapseFabToEdge(animate = false)
+                } else {
+                    fab.x = calcFabExpandedX(prefs.fabDockLeft)
+                    fab.y = calcFabClampedY(prefs.fabYRatio)
+                    updateFabGestureExclusion()
+                }
+            }
+        }
 
         var downRawX = 0f
         var downRawY = 0f
         var dX = 0f
         var dY = 0f
-        var isDragging = false
 
         fab.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    cancelFabAutoCollapse()
+                    fab.animate().cancel()
                     downRawX = event.rawX
                     downRawY = event.rawY
                     dX = v.x - event.rawX
                     dY = v.y - event.rawY
-                    isDragging = false
+                    fabIsDragging = false
+                    fabLongPressTriggered = false
+                    // 按下瞬间高亮并恢复完整圆角（不立刻跳转 x 避免拖动起点跳帧）
+                    styleFabAppearance(prefs.fabDockLeft, collapsed = false)
+                    v.alpha = 0.96f
+                    v.scaleY = 0.95f
+                    v.scaleX = 0.95f
+                    fabHandler.removeCallbacks(fabLongPressRunnable)
+                    fabHandler.postDelayed(fabLongPressRunnable, 450L)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val movedX = abs(event.rawX - downRawX)
                     val movedY = abs(event.rawY - downRawY)
-                    if (movedX > 12f || movedY > 12f) {
-                        isDragging = true
+                    if (!fabIsDragging && (movedX > 12f || movedY > 12f)) {
+                        fabIsDragging = true
+                        fabIsCollapsed = false
+                        fabHandler.removeCallbacks(fabLongPressRunnable)
+                        v.scaleX = 1f
+                        v.scaleY = 1f
+                        v.alpha = 0.95f
+                    }
+                    if (fabIsDragging) {
                         val parent = binding.rootContainer
                         val newX = (event.rawX + dX).coerceIn(
                             0f,
                             (parent.width - v.width).toFloat().coerceAtLeast(0f)
                         )
                         val newY = (event.rawY + dY).coerceIn(
-                            0f,
-                            (parent.height - v.height).toFloat().coerceAtLeast(0f)
+                            dp(8f),
+                            (parent.height - v.height - dp(8f)).toFloat().coerceAtLeast(dp(8f))
                         )
                         v.x = newX
                         v.y = newY
@@ -666,8 +961,30 @@ class MainActivity : AppCompatActivity() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!isDragging) {
+                    fabHandler.removeCallbacks(fabLongPressRunnable)
+                    val wasDragging = fabIsDragging
+                    fabIsDragging = false
+                    if (fabLongPressTriggered) {
+                        fabLongPressTriggered = false
+                        return@setOnTouchListener true
+                    }
+                    if (wasDragging) {
+                        snapFabToNearestEdge(v.x + v.width / 2f, v.y)
+                    } else {
+                        expandFab(scheduleAutoCollapse = false)
                         openControlSheet()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    fabHandler.removeCallbacks(fabLongPressRunnable)
+                    val wasDragging = fabIsDragging
+                    fabIsDragging = false
+                    fabLongPressTriggered = false
+                    if (wasDragging) {
+                        snapFabToNearestEdge(v.x + v.width / 2f, v.y)
+                    } else {
+                        scheduleFabAutoCollapse(1200L)
                     }
                     true
                 }
@@ -699,6 +1016,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openControlSheet() {
+        fabSheetOpen = true
+        cancelFabAutoCollapse()
         ControlSheetDialog(
             context = this,
             currentUrl = currentUrl,
@@ -726,6 +1045,12 @@ class MainActivity : AppCompatActivity() {
                 override fun onLoadCustomUrl(url: String) {
                     currentUrl = url
                     geckoSession.loadUri(url)
+                }
+
+                override fun onVoiceInput() {
+                    if (::voiceInputHelper.isInitialized) {
+                        voiceInputHelper.start()
+                    }
                 }
 
                 override fun onThemeChanged(themeId: String) {
@@ -820,9 +1145,15 @@ class MainActivity : AppCompatActivity() {
                     val nextHidden = !prefs.fabHidden
                     prefs.fabHidden = nextHidden
                     binding.fabMenu.visibility = if (nextHidden) View.GONE else View.VISIBLE
+                    if (nextHidden) {
+                        cancelFabAutoCollapse()
+                        updateFabGestureExclusion()
+                    } else {
+                        expandFab(scheduleAutoCollapse = true)
+                    }
                     Toast.makeText(
                         this@MainActivity,
-                        if (nextHidden) "悬浮球已隐藏，可从通知栏再次打开控制台" else "悬浮球已恢复显示",
+                        if (nextHidden) "悬浮球已隐藏，可从通知栏再次打开控制台" else "悬浮球已恢复显示（长按球可语音输入）",
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -842,6 +1173,13 @@ class MainActivity : AppCompatActivity() {
                                 ).show()
                             }
                         }
+                }
+
+                override fun onSheetDismissed() {
+                    fabSheetOpen = false
+                    if (!prefs.fabHidden) {
+                        scheduleFabAutoCollapse(2200L)
+                    }
                 }
             }
         ).show()
@@ -901,6 +1239,7 @@ class MainActivity : AppCompatActivity() {
         val palette = AppThemeManager.resolve(this, prefs.themeId)
         AppThemeManager.applyToWindow(this, palette)
         binding.rootContainer.setBackgroundColor(palette.windowBg)
+        styleFabAppearance(prefs.fabDockLeft, collapsed = fabIsCollapsed)
         applyFontScale(prefs.fontScaleMode)
         // 使用 GeckoView 引擎原生 preferredColorScheme 驱动网页官方深/浅色模式，零破坏性
         sharedRuntime?.let { runtime ->
@@ -927,6 +1266,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        fabHandler.removeCallbacksAndMessages(null)
+        if (::voiceInputHelper.isInitialized) {
+            voiceInputHelper.release()
+        }
         fileIoExecutor.shutdownNow()
         binding.geckoView.releaseSession()
         geckoSession.close()

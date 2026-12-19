@@ -1,9 +1,13 @@
 package com.antigravity.remote
 
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.WebExtension
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 负责加载内置的网页实时汉化 WebExtension，并与之进行开关状态同步和状态诊断。
@@ -16,6 +20,9 @@ class TranslatorBridge(
 ) {
     private var nativePort: WebExtension.Port? = null
     private var installed = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val voiceSeq = AtomicInteger(0)
+    private val pendingVoiceCallbacks = ConcurrentHashMap<String, (Boolean) -> Unit>()
 
     @Volatile
     var statusSummary: String = "汉化引擎初始化中"
@@ -65,6 +72,15 @@ class TranslatorBridge(
                                                 } else if (type == "AGENT_RUNTIME_STATE") {
                                                     val working = message.optBoolean("working", false)
                                                     RemoteKeepAliveService.setAgentWorking(appContext, working)
+                                                } else if (type == "VOICE_TEXT_RESULT") {
+                                                    val reqId = message.optString("requestId", "")
+                                                    val handled = message.optBoolean("handled", false)
+                                                    if (reqId.isNotEmpty()) {
+                                                        val cb = pendingVoiceCallbacks.remove(reqId)
+                                                        if (cb != null) {
+                                                            mainHandler.post { cb(handled) }
+                                                        }
+                                                    }
                                                 } else if (type == "READY") {
                                                     pushState(enabled)
                                                     pushCurrentTheme()
@@ -134,6 +150,39 @@ class TranslatorBridge(
             port.postMessage(payload)
         } catch (e: Exception) {
             Log.w(TAG, "Failed to push hot dict to extension", e)
+        }
+    }
+
+    /**
+     * 将手机原生语音识别结果精准注入网页当前可见输入框。
+     * 若 750ms 内未收到任何 frame 的处理确认（如登录页无输入框），自动回调 false 供剪贴板兜底。
+     */
+    fun insertVoiceText(text: String, onResult: (handled: Boolean) -> Unit) {
+        val cleanText = text.trim()
+        val port = nativePort
+        if (cleanText.isEmpty() || port == null) {
+            mainHandler.post { onResult(false) }
+            return
+        }
+        val reqId = "voice_${System.currentTimeMillis()}_${voiceSeq.incrementAndGet()}"
+        pendingVoiceCallbacks[reqId] = onResult
+        try {
+            val payload = JSONObject().apply {
+                put("type", "INSERT_VOICE_TEXT")
+                put("requestId", reqId)
+                put("text", cleanText)
+            }
+            port.postMessage(payload)
+            mainHandler.postDelayed({
+                val timeoutCb = pendingVoiceCallbacks.remove(reqId)
+                if (timeoutCb != null) {
+                    timeoutCb(false)
+                }
+            }, 750L)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to send voice text to extension", e)
+            pendingVoiceCallbacks.remove(reqId)
+            mainHandler.post { onResult(false) }
         }
     }
 

@@ -23,19 +23,16 @@
         android:progressBackgroundTint="@android:color/transparent"
         android:visibility="gone" />
 
-    <!-- 可拖拽的半透明悬浮控制球（默认停靠右侧中上部，避免遮挡底部菜单与输入栏） -->
+    <!-- 可拖拽贴边半隐的悬浮控制球（支持轻触展开面板、长按直达语音输入、闲置自动缩成半透明细条） -->
     <ImageButton
         android:id="@+id/fabMenu"
-        android:layout_width="38dp"
-        android:layout_height="38dp"
-        android:layout_gravity="end|center_vertical"
-        android:layout_marginEnd="10dp"
+        android:layout_width="40dp"
+        android:layout_height="42dp"
         android:background="@drawable/bg_fab_pill"
-        android:contentDescription="打开远程控制面板"
+        android:contentDescription="打开远程控制面板（长按语音输入）"
         android:elevation="6dp"
-        android:padding="8dp"
+        android:padding="9dp"
         android:scaleType="fitCenter"
-        android:src="@drawable/ic_notification"
-        android:alpha="0.72" />
+        android:src="@drawable/ic_notification" />
 
 </FrameLayout>

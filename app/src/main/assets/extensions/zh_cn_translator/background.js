@@ -147,6 +147,12 @@ function connectNativeHost() {
           browser.storage.local.set({ currentTheme: currentTheme }).catch(() => {});
         }
         broadcastTheme();
+      } else if (msg.type === "INSERT_VOICE_TEXT" && msg.text) {
+        broadcastMessage({
+          type: "INSERT_VOICE_TEXT",
+          requestId: msg.requestId || "",
+          text: String(msg.text)
+        });
       }
     });
     nativePort.onDisconnect.addListener(() => {
@@ -236,6 +242,13 @@ browser.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (msg.type === "STATS" && nativePort) {
     postNative(msg);
+  }
+  if (msg.type === "VOICE_TEXT_ACK" && msg.handled && nativePort) {
+    postNative({
+      type: "VOICE_TEXT_RESULT",
+      requestId: msg.requestId || "",
+      handled: true
+    });
   }
   return false;
 });

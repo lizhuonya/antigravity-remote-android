@@ -31,6 +31,14 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_FAB_HIDDEN, false)
         set(value) = prefs.edit().putBoolean(KEY_FAB_HIDDEN, value).apply()
 
+    var fabDockLeft: Boolean
+        get() = prefs.getBoolean(KEY_FAB_DOCK_LEFT, false)
+        set(value) = prefs.edit().putBoolean(KEY_FAB_DOCK_LEFT, value).apply()
+
+    var fabYRatio: Float
+        get() = prefs.getFloat(KEY_FAB_Y_RATIO, 0.50f).coerceIn(0.08f, 0.88f)
+        set(value) = prefs.edit().putFloat(KEY_FAB_Y_RATIO, value.coerceIn(0.08f, 0.88f)).apply()
+
     var lastUrl: String
         get() = prefs.getString(KEY_LAST_URL, DEFAULT_URL) ?: DEFAULT_URL
         set(value) = prefs.edit().putString(KEY_LAST_URL, value).apply()
@@ -56,6 +64,8 @@ class AppPrefs(context: Context) {
         private const val KEY_DESKTOP_MODE = "desktop_mode"
         private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
         private const val KEY_FAB_HIDDEN = "fab_hidden"
+        private const val KEY_FAB_DOCK_LEFT = "fab_dock_left"
+        private const val KEY_FAB_Y_RATIO = "fab_y_ratio"
         private const val KEY_LAST_URL = "last_url"
         private const val KEY_ZH_DICT_VERSION = "zh_dict_version"
         private const val KEY_THEME_ID = "theme_id"

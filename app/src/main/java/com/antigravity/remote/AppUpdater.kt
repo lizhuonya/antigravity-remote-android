@@ -54,7 +54,8 @@ object AppUpdater {
         val apkSha256: String,
         val htmlUrl: String,
         val matchedPatch: DeltaPatchInfo? = null,
-        val cachedApkFile: File? = null
+        val cachedApkFile: File? = null,
+        val deltaFallbackHint: String = ""
     )
 
     /**
@@ -162,6 +163,7 @@ object AppUpdater {
             var downloadUrl = ""
             var sizeBytes = 0L
             var manifestUrl = ""
+            var manifestApiUrl = ""
             val assetUrlMap = mutableMapOf<String, String>()
 
             for (i in 0 until assets.length()) {
@@ -177,6 +179,7 @@ object AppUpdater {
                     sizeBytes = asset.optLong("size", 0L)
                 } else if (name.equals("update_manifest.json", ignoreCase = true)) {
                     manifestUrl = url
+                    manifestApiUrl = asset.optString("url", "")
                 }
             }
             if (downloadUrl.isEmpty()) return null
@@ -184,12 +187,14 @@ object AppUpdater {
             val versionName = tag.removePrefix("v").removePrefix("V")
             var apkSha256 = ""
             var matchedPatch: DeltaPatchInfo? = null
+            var deltaFallbackHint = ""
 
-            // 解析 update_manifest.json：获取整包 SHA-256 并匹配本机增量补丁
-            if (manifestUrl.isNotEmpty()) {
-                val manifestResult = tryParseManifest(manifestUrl, baseApk, assetUrlMap)
-                apkSha256 = manifestResult.first
-                matchedPatch = manifestResult.second
+            // 解析 update_manifest.json：获取整包 SHA-256 并匹配本机增量补丁（含重试与 API 兜底）
+            if (manifestUrl.isNotEmpty() || manifestApiUrl.isNotEmpty()) {
+                val manifestResult = tryParseManifest(manifestUrl, manifestApiUrl, baseApk, assetUrlMap)
+                apkSha256 = manifestResult.targetSha
+                matchedPatch = manifestResult.patch
+                deltaFallbackHint = manifestResult.fallbackHint
             }
 
             // 检查本地是否已有完整下载/合成好、且校验通过的最新版 APK（避免用户取消安装后重复下载）
@@ -206,7 +211,8 @@ object AppUpdater {
                 apkSha256 = apkSha256,
                 htmlUrl = json.optString("html_url", "https://github.com/$REPO/releases/latest"),
                 matchedPatch = matchedPatch,
-                cachedApkFile = cachedApk
+                cachedApkFile = cachedApk,
+                deltaFallbackHint = deltaFallbackHint
             )
         } finally {
             conn.disconnect()
@@ -233,21 +239,53 @@ object AppUpdater {
         return candidate
     }
 
+    private data class ManifestParseResult(
+        val targetSha: String,
+        val patch: DeltaPatchInfo?,
+        val fallbackHint: String = ""
+    )
+
+    private fun fetchManifestWithRetry(downloadUrl: String, apiUrl: String): String {
+        var lastError: Exception? = null
+        if (downloadUrl.isNotEmpty()) {
+            repeat(2) { attempt ->
+                try {
+                    return fetchTextWithRedirects(downloadUrl)
+                } catch (e: Exception) {
+                    lastError = e
+                    if (attempt == 0) {
+                        try { Thread.sleep(600L) } catch (_: InterruptedException) {}
+                    }
+                }
+            }
+        }
+        if (apiUrl.isNotEmpty()) {
+            try {
+                return fetchTextWithRedirects(apiUrl, accept = "application/octet-stream")
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw lastError ?: RuntimeException("增量清单为空")
+    }
+
     private fun tryParseManifest(
         manifestUrl: String,
+        manifestApiUrl: String,
         baseApk: File,
         assetUrlMap: Map<String, String>
-    ): Pair<String, DeltaPatchInfo?> {
+    ): ManifestParseResult {
         return try {
-            val text = fetchTextWithRedirects(manifestUrl)
+            val text = fetchManifestWithRetry(manifestUrl, manifestApiUrl)
             val manifest = JSONObject(text)
             val targetSha = manifest.optString("apkSha256", "")
             val targetSize = manifest.optLong("apkSize", 0L)
             val patches = manifest.optJSONArray("patches")
-            if (targetSha.isBlank() || targetSize <= 0L || patches == null || patches.length() == 0 ||
-                !baseApk.exists() || !baseApk.canRead()
-            ) {
-                return Pair(targetSha, null)
+            if (targetSha.isBlank() || targetSize <= 0L || patches == null || patches.length() == 0) {
+                return ManifestParseResult(targetSha, null, "（当前版本未提供增量补丁，将下载整包）")
+            }
+            if (!baseApk.exists() || !baseApk.canRead()) {
+                return ManifestParseResult(targetSha, null, "（无法读取本机基准包，将下载整包）")
             }
 
             val localSha = DeltaPatcher.sha256Hex(baseApk)
@@ -260,9 +298,9 @@ object AppUpdater {
                     val patchSize = p.optLong("size", 0L)
                     val patchSha = p.optString("sha256", "")
                     if (patchSize <= 0L || patchSha.isBlank()) continue
-                    return Pair(
-                        targetSha,
-                        DeltaPatchInfo(
+                    return ManifestParseResult(
+                        targetSha = targetSha,
+                        patch = DeltaPatchInfo(
                             fromVersion = p.optString("fromVersion", ""),
                             fromSha256 = fromSha,
                             patchName = patchName,
@@ -275,9 +313,9 @@ object AppUpdater {
                     )
                 }
             }
-            Pair(targetSha, null)
+            ManifestParseResult(targetSha, null, "（本机包校验与增量基线不一致，将下载整包）")
         } catch (_: Exception) {
-            Pair("", null)
+            ManifestParseResult("", null, "（未命中增量补丁：清单拉取超时，已回退整包）")
         }
     }
 
@@ -305,7 +343,11 @@ object AppUpdater {
 
         val message = buildString {
             append("当前版本：v$currentVer → 最新版本：v${release.versionName}\n")
-            append("$sizeLine\n\n")
+            append("$sizeLine\n")
+            if (cachedApk == null && patch == null && release.deltaFallbackHint.isNotBlank()) {
+                append("${release.deltaFallbackHint}\n")
+            }
+            append("\n")
             append(release.notes.trim())
         }
 
@@ -526,8 +568,8 @@ object AppUpdater {
         }
     }
 
-    private fun fetchTextWithRedirects(startUrl: String): String {
-        val conn = openWithRedirects(startUrl)
+    private fun fetchTextWithRedirects(startUrl: String, accept: String? = null): String {
+        val conn = openWithRedirects(startUrl, accept)
         return try {
             conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } finally {
@@ -535,7 +577,7 @@ object AppUpdater {
         }
     }
 
-    private fun openWithRedirects(startUrl: String): HttpURLConnection {
+    private fun openWithRedirects(startUrl: String, accept: String? = null): HttpURLConnection {
         var url = startUrl
         repeat(6) {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -543,6 +585,9 @@ object AppUpdater {
                 connectTimeout = 15_000
                 readTimeout = 30_000
                 setRequestProperty("User-Agent", "AntigravityRemote-Android")
+                if (!accept.isNullOrBlank()) {
+                    setRequestProperty("Accept", accept)
+                }
             }
             val code = conn.responseCode
             if (code in 300..399) {

@@ -66,6 +66,7 @@ class MainActivity : AppCompatActivity() {
     // 贴边半隐悬浮球状态机
     private val fabHandler = Handler(Looper.getMainLooper())
     private var fabIsCollapsed: Boolean = false
+    private var fabWasCollapsedOnDown: Boolean = false
     private var fabIsDragging: Boolean = false
     private var fabLongPressTriggered: Boolean = false
     private var fabSheetOpen: Boolean = false
@@ -565,6 +566,22 @@ class MainActivity : AppCompatActivity() {
                     audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 }
             }
+
+            override fun onMediaPermissionRequest(
+                session: GeckoSession,
+                uri: String,
+                video: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+                audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+                callback: GeckoSession.PermissionDelegate.MediaCallback
+            ) {
+                val selectedAudio = audio?.firstOrNull()
+                val selectedVideo = video?.firstOrNull()
+                if (selectedAudio != null || selectedVideo != null) {
+                    callback.grant(selectedVideo, selectedAudio)
+                } else {
+                    callback.reject()
+                }
+            }
         }
 
         // 完整实现 PromptDelegate：支持手机文件/图片上传 + 原生提示/确认/输入/下拉选择弹窗
@@ -742,11 +759,34 @@ class MainActivity : AppCompatActivity() {
     private fun updateFabGestureExclusion() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val fab = binding.fabMenu
-            if (fab.width > 0 && fab.height > 0 && fab.visibility == View.VISIBLE) {
-                ViewCompat.setSystemGestureExclusionRects(fab, listOf(Rect(0, 0, fab.width, fab.height)))
+            val parent = binding.rootContainer
+            if (fab.width > 0 && fab.height > 0 && parent.width > 0 && parent.height > 0 && fab.visibility == View.VISIBLE) {
+                val padY = dp(12f).toInt()
+                val left = fab.x.toInt().coerceIn(0, parent.width)
+                val right = (fab.x + fab.width).toInt().coerceIn(0, parent.width)
+                val top = (fab.y.toInt() - padY).coerceIn(0, parent.height)
+                val bottom = (fab.y.toInt() + fab.height + padY).coerceIn(0, parent.height)
+                if (right > left && bottom > top) {
+                    ViewCompat.setSystemGestureExclusionRects(parent, listOf(Rect(left, top, right, bottom)))
+                } else {
+                    ViewCompat.setSystemGestureExclusionRects(parent, emptyList())
+                }
             } else {
-                ViewCompat.setSystemGestureExclusionRects(fab, emptyList())
+                ViewCompat.setSystemGestureExclusionRects(parent, emptyList())
             }
+        }
+    }
+
+    private fun calcFabFreeX(): Float {
+        val parentW = binding.rootContainer.width
+        val fabW = binding.fabMenu.width
+        val margin = dp(8f)
+        val maxX = (parentW - fabW - margin).coerceAtLeast(margin)
+        val savedRatio = prefs.fabFreeXRatio
+        return if (savedRatio in 0f..1f) {
+            (parentW * savedRatio - fabW / 2f).coerceIn(margin, maxX)
+        } else {
+            calcFabExpandedX(prefs.fabDockLeft)
         }
     }
 
@@ -760,8 +800,8 @@ class MainActivity : AppCompatActivity() {
     private fun calcFabCollapsedX(dockLeft: Boolean): Float {
         val parentW = binding.rootContainer.width
         val fabW = binding.fabMenu.width
-        // 贴边藏入约 56% 宽度，仅露出 ~18dp 精致细胶囊条，不遮正文且仍易点按
-        return if (dockLeft) -fabW * 0.56f else parentW - fabW * 0.44f
+        // 贴边露出约 50%，视觉收拢不遮正文且便于直接点击解除贴边或拖动
+        return if (dockLeft) -fabW * 0.50f else parentW - fabW * 0.50f
     }
 
     private fun calcFabClampedY(yRatio: Float): Float {
@@ -776,9 +816,9 @@ class MainActivity : AppCompatActivity() {
         fabHandler.removeCallbacks(fabCollapseRunnable)
     }
 
-    private fun scheduleFabAutoCollapse(delayMs: Long = 2200L) {
+    private fun scheduleFabAutoCollapse(delayMs: Long = 3200L) {
         cancelFabAutoCollapse()
-        if (prefs.fabHidden || fabIsDragging || fabSheetOpen) return
+        if (prefs.fabHidden || !prefs.fabAutoEdgeDock || fabIsDragging || fabSheetOpen) return
         fabHandler.postDelayed(fabCollapseRunnable, delayMs)
     }
 
@@ -788,9 +828,10 @@ class MainActivity : AppCompatActivity() {
         cancelFabAutoCollapse()
         fabIsCollapsed = false
         styleFabAppearance(prefs.fabDockLeft, collapsed = false)
+        val targetX = if (prefs.fabAutoEdgeDock) calcFabExpandedX(prefs.fabDockLeft) else calcFabFreeX()
         fab.animate().cancel()
         fab.animate()
-            .x(calcFabExpandedX(prefs.fabDockLeft))
+            .x(targetX)
             .y(calcFabClampedY(prefs.fabYRatio))
             .scaleX(1f)
             .scaleY(1f)
@@ -806,7 +847,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun collapseFabToEdge(animate: Boolean) {
         val fab = binding.fabMenu
-        if (prefs.fabHidden || fabIsDragging || fabSheetOpen) return
+        if (prefs.fabHidden || !prefs.fabAutoEdgeDock || fabIsDragging || fabSheetOpen) return
         if (fab.width <= 0 || binding.rootContainer.width <= 0) return
         fabIsCollapsed = true
         styleFabAppearance(prefs.fabDockLeft, collapsed = true)
@@ -819,7 +860,7 @@ class MainActivity : AppCompatActivity() {
                 .y(targetY)
                 .scaleX(1f)
                 .scaleY(0.88f)
-                .alpha(0.42f)
+                .alpha(0.45f)
                 .setDuration(260L)
                 .setInterpolator(DecelerateInterpolator())
                 .withEndAction { updateFabGestureExclusion() }
@@ -829,7 +870,7 @@ class MainActivity : AppCompatActivity() {
             fab.y = targetY
             fab.scaleX = 1f
             fab.scaleY = 0.88f
-            fab.alpha = 0.42f
+            fab.alpha = 0.45f
             updateFabGestureExclusion()
         }
     }
@@ -858,7 +899,21 @@ class MainActivity : AppCompatActivity() {
             .setInterpolator(DecelerateInterpolator())
             .withEndAction { updateFabGestureExclusion() }
             .start()
-        scheduleFabAutoCollapse()
+        scheduleFabAutoCollapse(3200L)
+    }
+
+    private fun saveFabFreePosition(currentX: Float, currentY: Float) {
+        val parentW = binding.rootContainer.width
+        val parentH = binding.rootContainer.height
+        val fab = binding.fabMenu
+        if (parentW <= 0 || parentH <= 0) return
+
+        val centerX = currentX + fab.width / 2f
+        val centerY = currentY + fab.height / 2f
+        prefs.fabDockLeft = centerX < parentW / 2f
+        prefs.fabFreeXRatio = (centerX / parentW.toFloat()).coerceIn(0.06f, 0.94f)
+        prefs.fabYRatio = (centerY / parentH.toFloat()).coerceIn(0.08f, 0.88f)
+        updateFabGestureExclusion()
     }
 
     private fun deliverVoiceTextToWeb(text: String) {
@@ -893,16 +948,16 @@ class MainActivity : AppCompatActivity() {
             if (w <= 0 || h <= 0 || fab.width <= 0 || fabIsDragging) return@addOnLayoutChangeListener
             if (!fabInitializedPosition) {
                 fabInitializedPosition = true
-                fab.x = calcFabExpandedX(prefs.fabDockLeft)
+                fab.x = if (prefs.fabAutoEdgeDock) calcFabExpandedX(prefs.fabDockLeft) else calcFabFreeX()
                 fab.y = calcFabClampedY(prefs.fabYRatio)
                 fab.alpha = 0.90f
                 updateFabGestureExclusion()
-                scheduleFabAutoCollapse(2200L)
+                scheduleFabAutoCollapse(3200L)
             } else if (sizeChanged) {
-                if (fabIsCollapsed && !fabSheetOpen) {
+                if (prefs.fabAutoEdgeDock && fabIsCollapsed && !fabSheetOpen) {
                     collapseFabToEdge(animate = false)
                 } else {
-                    fab.x = calcFabExpandedX(prefs.fabDockLeft)
+                    fab.x = if (prefs.fabAutoEdgeDock) calcFabExpandedX(prefs.fabDockLeft) else calcFabFreeX()
                     fab.y = calcFabClampedY(prefs.fabYRatio)
                     updateFabGestureExclusion()
                 }
@@ -923,9 +978,10 @@ class MainActivity : AppCompatActivity() {
                     downRawY = event.rawY
                     dX = v.x - event.rawX
                     dY = v.y - event.rawY
+                    fabWasCollapsedOnDown = fabIsCollapsed
                     fabIsDragging = false
                     fabLongPressTriggered = false
-                    // 按下瞬间高亮并恢复完整圆角（不立刻跳转 x 避免拖动起点跳帧）
+                    // 按下瞬间高亮并恢复完整圆角（不立刻修改 fabIsCollapsed 或跳转 x，避免拖动起点跳帧）
                     styleFabAppearance(prefs.fabDockLeft, collapsed = false)
                     v.alpha = 0.96f
                     v.scaleY = 0.95f
@@ -969,7 +1025,17 @@ class MainActivity : AppCompatActivity() {
                         return@setOnTouchListener true
                     }
                     if (wasDragging) {
-                        snapFabToNearestEdge(v.x + v.width / 2f, v.y)
+                        if (prefs.fabAutoEdgeDock) {
+                            snapFabToNearestEdge(v.x + v.width / 2f, v.y)
+                        } else {
+                            v.scaleX = 1f
+                            v.scaleY = 1f
+                            v.alpha = 0.90f
+                            saveFabFreePosition(v.x, v.y)
+                        }
+                    } else if (fabWasCollapsedOnDown && prefs.fabAutoEdgeDock) {
+                        // 二段式行业标准逻辑：贴边半隐时轻触第 1 下仅解除贴边展开，3.2 秒无操作再自动缩回
+                        expandFab(scheduleAutoCollapse = true)
                     } else {
                         expandFab(scheduleAutoCollapse = false)
                         openControlSheet()
@@ -982,9 +1048,18 @@ class MainActivity : AppCompatActivity() {
                     fabIsDragging = false
                     fabLongPressTriggered = false
                     if (wasDragging) {
-                        snapFabToNearestEdge(v.x + v.width / 2f, v.y)
+                        if (prefs.fabAutoEdgeDock) {
+                            snapFabToNearestEdge(v.x + v.width / 2f, v.y)
+                        } else {
+                            v.scaleX = 1f
+                            v.scaleY = 1f
+                            v.alpha = 0.90f
+                            saveFabFreePosition(v.x, v.y)
+                        }
+                    } else if (fabWasCollapsedOnDown && prefs.fabAutoEdgeDock) {
+                        expandFab(scheduleAutoCollapse = true)
                     } else {
-                        scheduleFabAutoCollapse(1200L)
+                        scheduleFabAutoCollapse(1500L)
                     }
                     true
                 }
@@ -1141,6 +1216,21 @@ class MainActivity : AppCompatActivity() {
                     applyScreenOnFlag(enabled)
                 }
 
+                override fun onFabAutoDockToggled(enabled: Boolean) {
+                    if (prefs.fabHidden) return
+                    if (enabled) {
+                        val fab = binding.fabMenu
+                        snapFabToNearestEdge(fab.x + fab.width / 2f, fab.y)
+                    } else {
+                        cancelFabAutoCollapse()
+                        saveFabFreePosition(
+                            if (fabIsCollapsed) calcFabExpandedX(prefs.fabDockLeft) else binding.fabMenu.x,
+                            binding.fabMenu.y
+                        )
+                        expandFab(scheduleAutoCollapse = false)
+                    }
+                }
+
                 override fun onToggleFabVisibility() {
                     val nextHidden = !prefs.fabHidden
                     prefs.fabHidden = nextHidden
@@ -1178,7 +1268,7 @@ class MainActivity : AppCompatActivity() {
                 override fun onSheetDismissed() {
                     fabSheetOpen = false
                     if (!prefs.fabHidden) {
-                        scheduleFabAutoCollapse(2200L)
+                        scheduleFabAutoCollapse(3200L)
                     }
                 }
             }

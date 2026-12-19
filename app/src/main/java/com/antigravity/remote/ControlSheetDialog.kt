@@ -51,6 +51,7 @@ class ControlSheetDialog(
         fun onCheckUpdate()
         fun onDesktopModeToggled(enabled: Boolean)
         fun onKeepScreenOnToggled(enabled: Boolean)
+        fun onFabAutoDockToggled(enabled: Boolean)
         fun onToggleFabVisibility()
         fun onClearDataAndRelogin()
         fun onSheetDismissed()
@@ -204,14 +205,15 @@ class ControlSheetDialog(
                 binding.switchKeepAlive,
                 binding.switchTaskAlert,
                 binding.switchDesktopMode,
-                binding.switchKeepScreenOn
+                binding.switchKeepScreenOn,
+                binding.switchFabAutoDock
             ).forEach { sw ->
                 sw.setTextColor(p.textPrimary)
                 sw.trackTintList = switchTrack
                 sw.thumbTintList = switchThumb
             }
 
-            listOf(binding.div1, binding.div2, binding.div3, binding.div4).forEach {
+            listOf(binding.div1, binding.div2, binding.div3, binding.div4, binding.div5).forEach {
                 it.setBackgroundColor(p.divider)
             }
 
@@ -239,6 +241,7 @@ class ControlSheetDialog(
         binding.switchTaskAlert.isChecked = prefs.taskAlertEnabled
         binding.switchDesktopMode.isChecked = prefs.desktopMode
         binding.switchKeepScreenOn.isChecked = prefs.keepScreenOn
+        binding.switchFabAutoDock.isChecked = prefs.fabAutoEdgeDock
         binding.btnHideFab.text = if (prefs.fabHidden) "显示悬浮球" else "隐藏悬浮球"
 
         // 绑定交互
@@ -310,6 +313,10 @@ class ControlSheetDialog(
         binding.switchKeepScreenOn.setOnCheckedChangeListener { _, isChecked ->
             prefs.keepScreenOn = isChecked
             callbacks.onKeepScreenOnToggled(isChecked)
+        }
+        binding.switchFabAutoDock.setOnCheckedChangeListener { _, isChecked ->
+            prefs.fabAutoEdgeDock = isChecked
+            callbacks.onFabAutoDockToggled(isChecked)
         }
 
         bindPressable(binding.btnUpdateDict) {

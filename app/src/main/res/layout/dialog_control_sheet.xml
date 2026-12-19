@@ -340,6 +340,18 @@
                 android:layout_height="48dp"
                 android:text="保持屏幕常亮"
                 android:textSize="14sp" />
+
+            <View
+                android:id="@+id/div5"
+                android:layout_width="match_parent"
+                android:layout_height="1dp" />
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/switchFabAutoDock"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:text="悬浮球自动贴边"
+                android:textSize="14sp" />
         </LinearLayout>
 
         <!-- 分组 3：更新与维护 -->

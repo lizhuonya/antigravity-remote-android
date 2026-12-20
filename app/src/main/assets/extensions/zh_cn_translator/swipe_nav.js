@@ -491,7 +491,9 @@
 
   function isNewConversationPlusButton(btn) {
     if (!btn) return false;
+    if (btn.closest("[role='menu'], [role='menuitem'], .cdk-overlay-pane, [role='dialog']")) return false;
     const aria = (btn.getAttribute("aria-label") || btn.getAttribute("title") || "").trim();
+    if (/(rename|重命名|edit|编辑)/i.test(aria)) return false;
     if (/(new conversation|new chat|新建对话|新对话|新建会话)/i.test(aria)) return true;
     const txt = (btn.textContent || "").trim();
     if (txt === "add" || txt === "+") {
@@ -545,4 +547,113 @@
     },
     false
   );
+
+  // ==================== 列表页行内编辑（如重命名会话）避让聊天框 ====================
+  // Android 开启 adjustResize 后，重命名会话弹起软键盘会把首页底部 .surface-composer
+  // 顶上来遮挡正在编辑的输入框。检测到非聊天框文本输入聚焦时临时隐藏聊天框并将输入框居中。
+  const INLINE_EDIT_STYLE_ID = "agy-inline-edit-guard-style";
+  const NON_TEXT_INPUT_TYPES = new Set([
+    "checkbox",
+    "radio",
+    "button",
+    "submit",
+    "reset",
+    "file",
+    "range",
+    "color",
+    "hidden"
+  ]);
+  let inlineBlurTimer = null;
+
+  function ensureInlineEditStyle() {
+    if (document.getElementById(INLINE_EDIT_STYLE_ID)) return;
+    const parent = document.head || document.documentElement;
+    if (!parent) return;
+    const style = document.createElement("style");
+    style.id = INLINE_EDIT_STYLE_ID;
+    style.textContent = `
+html.agy-inline-editing .surface-composer,
+html.agy-inline-editing [data-testid="agent-input-box"] {
+  display: none !important;
+}`;
+    parent.appendChild(style);
+  }
+
+  function isInlineNonComposerInput(el) {
+    if (!el || el.nodeType !== Node.ELEMENT_NODE || !el.isConnected) return false;
+    if (el.closest(".surface-composer, [data-testid='agent-input-box']")) return false;
+    const tag = el.tagName;
+    let isTextEditable = false;
+    if (tag === "INPUT") {
+      const t = (el.getAttribute("type") || "text").toLowerCase();
+      isTextEditable = !NON_TEXT_INPUT_TYPES.has(t);
+    } else if (tag === "TEXTAREA" || el.isContentEditable) {
+      isTextEditable = true;
+    }
+    if (!isTextEditable) return false;
+    return (
+      isHomeListView() ||
+      Boolean(el.closest("[data-testid='conversation-list-sidebar'], [role='dialog'], [aria-modal='true'], header"))
+    );
+  }
+
+  function syncInlineEditingState(scrollIntoCenter) {
+    ensureInlineEditStyle();
+    const root = document.documentElement;
+    if (!root) return;
+    const active = document.activeElement;
+    if (isInlineNonComposerInput(active)) {
+      root.classList.add("agy-inline-editing");
+      if (scrollIntoCenter) {
+        [140, 320].forEach((delay) => {
+          setTimeout(() => {
+            if (document.activeElement === active && active.isConnected) {
+              try {
+                active.scrollIntoView({ block: "center", behavior: "smooth" });
+              } catch (_) {
+                try { active.scrollIntoView(true); } catch (__) {}
+              }
+            }
+          }, delay);
+        });
+      }
+    } else {
+      root.classList.remove("agy-inline-editing");
+    }
+  }
+
+  window.addEventListener(
+    "focusin",
+    () => {
+      if (inlineBlurTimer) {
+        clearTimeout(inlineBlurTimer);
+        inlineBlurTimer = null;
+      }
+      syncInlineEditingState(true);
+    },
+    true
+  );
+
+  window.addEventListener(
+    "focusout",
+    () => {
+      if (inlineBlurTimer) clearTimeout(inlineBlurTimer);
+      inlineBlurTimer = setTimeout(() => {
+        inlineBlurTimer = null;
+        syncInlineEditingState(false);
+      }, 80);
+    },
+    true
+  );
+
+  window.addEventListener("blur", () => {
+    if (inlineBlurTimer) clearTimeout(inlineBlurTimer);
+    inlineBlurTimer = setTimeout(() => {
+      inlineBlurTimer = null;
+      syncInlineEditingState(false);
+    }, 80);
+  });
+
+  // 定期兜底复查：防止重命名回车直接销毁 <input> 未触发 focusout 导致聊天框一直隐藏
+  setInterval(() => syncInlineEditingState(false), 1200);
 })();

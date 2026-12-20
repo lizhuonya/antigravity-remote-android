@@ -121,6 +121,26 @@ class ControlSheetDialog(
         dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
         dialog.behavior.skipCollapsed = true
 
+        // 当面板内容已向下滚动（未在顶部）时，本次向下滑手势仅用于滚回顶部并稳稳刹停，
+        // 绝不因惯性或继续下滑把整个控制台顺手关闭；松手后再从顶部下拉即可正常关闭。
+        var lockDragForGesture = false
+        @Suppress("ClickableViewAccessibility")
+        binding.sheetRootScroll.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    lockDragForGesture = v.canScrollVertically(-1)
+                    dialog.behavior.isDraggable = !lockDragForGesture
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (lockDragForGesture) {
+                        lockDragForGesture = false
+                        v.post { dialog.behavior.isDraggable = true }
+                    }
+                }
+            }
+            false
+        }
+
         // Android 12+ 开启窗口背景微模糊，强化毛玻璃层次
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             dialog.window?.apply {

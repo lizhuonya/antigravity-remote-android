@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Antigravity Remote ZH-CN Translator",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "description": "Powered by Antigravity-YiJianHanHua + Hot Dict + Theme Injector + Swipe Nav",
   "browser_specific_settings": {
     "gecko": {

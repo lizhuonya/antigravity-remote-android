@@ -18,10 +18,13 @@ import androidx.core.content.ContextCompat
  * 会话完成 / 待审批原生高优先级提示通知（带系统提示音、震动与横幅弹窗）。
  */
 object TaskAlertNotifier {
+    enum class EventKind { COMPLETED, APPROVAL, WEB, TEST }
+
     private const val CHANNEL_ID = "antigravity_task_alerts_v1"
     private const val CHANNEL_NAME = "会话完成与审批提醒"
     private const val CHANNEL_DESC = "当远程代理任务完成或需要审批时，在后台发出提示音与震动通知"
     private const val DEDUP_WINDOW_MS = 15_000L
+    private val APPROVAL_KEYWORD_REGEX = Regex("(审批|确认|approve|permission|allow|review)", RegexOption.IGNORE_CASE)
 
     private const val NOTIF_ID_TEST = 20001
     private const val NOTIF_ID_COMPLETED = 20101
@@ -64,10 +67,29 @@ object TaskAlertNotifier {
         title: String,
         body: String,
         dedupKey: String = "task_done",
-        forceInForeground: Boolean = false
+        forceInForeground: Boolean = false,
+        kind: EventKind = EventKind.COMPLETED
     ) {
+        val effectiveKind = when {
+            forceInForeground -> EventKind.TEST
+            kind == EventKind.COMPLETED && dedupKey.contains("APPROVAL", ignoreCase = true) -> EventKind.APPROVAL
+            kind == EventKind.COMPLETED && dedupKey == "web_notif" -> EventKind.WEB
+            else -> kind
+        }
+
         if (!forceInForeground) {
-            if (!AppPrefs(context).taskAlertEnabled) return
+            val alertMode = AppPrefs(context).alertMode
+            when (alertMode) {
+                AppPrefs.ALERT_MODE_OFF -> return
+                AppPrefs.ALERT_MODE_APPROVAL_ONLY -> {
+                    val isUrgentApproval = effectiveKind == EventKind.APPROVAL ||
+                        (effectiveKind == EventKind.WEB &&
+                            (APPROVAL_KEYWORD_REGEX.containsMatchIn(title) ||
+                                APPROVAL_KEYWORD_REGEX.containsMatchIn(body)))
+                    if (!isUrgentApproval) return
+                }
+                else -> {}
+            }
             if (MainActivity.isAppInForeground) return
 
             val now = System.currentTimeMillis()
@@ -100,7 +122,12 @@ object TaskAlertNotifier {
         )
 
         val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val vibPattern = if (effectiveKind == EventKind.APPROVAL) {
+            longArrayOf(0, 180, 90, 180, 90, 260)
+        } else {
+            longArrayOf(0, 220, 120, 220)
+        }
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(body)
@@ -110,14 +137,21 @@ object TaskAlertNotifier {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setSound(soundUri)
-            .setVibrate(longArrayOf(0, 220, 120, 220))
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
-            .build()
+            .setVibrate(vibPattern)
+            .setDefaults(NotificationCompat.DEFAULT_LIGHTS or NotificationCompat.DEFAULT_SOUND)
+
+        when (effectiveKind) {
+            EventKind.APPROVAL -> builder.addAction(0, "立即处理", pendingIntent)
+            EventKind.COMPLETED -> builder.addAction(0, "查看结果", pendingIntent)
+            else -> {}
+        }
+
+        val notification = builder.build()
 
         val notifId = when {
             forceInForeground -> NOTIF_ID_TEST
-            dedupKey.contains("APPROVAL", ignoreCase = true) -> NOTIF_ID_APPROVAL
-            dedupKey == "web_notif" -> NOTIF_ID_WEB
+            effectiveKind == EventKind.APPROVAL -> NOTIF_ID_APPROVAL
+            effectiveKind == EventKind.WEB -> NOTIF_ID_WEB
             else -> NOTIF_ID_COMPLETED
         }
         try {

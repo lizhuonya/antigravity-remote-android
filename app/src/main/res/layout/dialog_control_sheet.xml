@@ -310,15 +310,65 @@
                 android:layout_width="match_parent"
                 android:layout_height="1dp" />
 
-            <com.google.android.material.materialswitch.MaterialSwitch
-                android:id="@+id/switchTaskAlert"
+            <TextView
+                android:id="@+id/tvLabelAlertMode"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:layout_marginBottom="8dp"
+                android:text="通知提醒策略"
+                android:textSize="13sp" />
+
+            <LinearLayout
+                android:id="@+id/segmentAlertMode"
                 android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:text="完成声音提醒"
-                android:textSize="14sp" />
+                android:layout_height="36dp"
+                android:layout_marginBottom="12dp"
+                android:orientation="horizontal"
+                android:padding="3dp">
+
+                <TextView
+                    android:id="@+id/pillAlertOff"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:gravity="center"
+                    android:text="关闭"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/pillAlertApproval"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:gravity="center"
+                    android:text="仅审批"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/pillAlertAll"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:gravity="center"
+                    android:text="完成+审批"
+                    android:textSize="12sp" />
+            </LinearLayout>
 
             <View
                 android:id="@+id/div3"
+                android:layout_width="match_parent"
+                android:layout_height="1dp" />
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/switchOverlayCapsule"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:text="App 外悬浮状态胶囊"
+                android:textSize="14sp" />
+
+            <View
+                android:id="@+id/divOverlay"
                 android:layout_width="match_parent"
                 android:layout_height="1dp" />
 

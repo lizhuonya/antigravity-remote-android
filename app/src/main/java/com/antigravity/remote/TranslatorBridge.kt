@@ -71,7 +71,8 @@ class TranslatorBridge(
                                                     onTaskEvent?.invoke(event, title, body)
                                                 } else if (type == "AGENT_RUNTIME_STATE") {
                                                     val working = message.optBoolean("working", false)
-                                                    RemoteKeepAliveService.setAgentWorking(appContext, working)
+                                                    val title = message.optString("title", "")
+                                                    RemoteKeepAliveService.updateAgentWorking(appContext, working, title)
                                                 } else if (type == "VOICE_TEXT_RESULT") {
                                                     val reqId = message.optString("requestId", "")
                                                     val handled = message.optBoolean("handled", false)

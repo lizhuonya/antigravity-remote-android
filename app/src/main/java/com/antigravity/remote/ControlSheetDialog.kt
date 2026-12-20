@@ -44,7 +44,8 @@ class ControlSheetDialog(
         fun onFontScaleChanged(fontScaleMode: String)
         fun onZhCnToggled(enabled: Boolean)
         fun onKeepAliveToggled(enabled: Boolean)
-        fun onTaskAlertToggled(enabled: Boolean)
+        fun onAlertModeChanged(mode: String)
+        fun onOverlayCapsuleToggled(enabled: Boolean): Boolean
         fun onTestTaskAlert()
         fun onRequestBatteryWhitelist()
         fun onUpdateDict()
@@ -167,11 +168,13 @@ class ControlSheetDialog(
             }
             binding.tvLabelTheme.setTextColor(p.textPrimary)
             binding.tvLabelFont.setTextColor(p.textPrimary)
+            binding.tvLabelAlertMode.setTextColor(p.textPrimary)
 
             binding.cardAppearance.background = makeRoundedBg(p.cardBg, p.cardStroke, radiusDp = 16f)
             binding.cardSwitches.background = makeRoundedBg(p.cardBg, p.cardStroke, radiusDp = 16f)
             binding.segmentTheme.background = makeRoundedBg(p.pillBg, p.cardStroke, radiusDp = 11f)
             binding.segmentFont.background = makeRoundedBg(p.pillBg, p.cardStroke, radiusDp = 11f)
+            binding.segmentAlertMode.background = makeRoundedBg(p.pillBg, p.cardStroke, radiusDp = 11f)
 
             val themePills = mapOf(
                 AppThemeManager.THEME_DSH_MIST to binding.pillThemeMist,
@@ -192,6 +195,15 @@ class ControlSheetDialog(
                 styleSegmentPill(view, prefs.fontScaleMode == id, p)
             }
 
+            val alertPills = mapOf(
+                AppPrefs.ALERT_MODE_OFF to binding.pillAlertOff,
+                AppPrefs.ALERT_MODE_APPROVAL_ONLY to binding.pillAlertApproval,
+                AppPrefs.ALERT_MODE_ALL to binding.pillAlertAll
+            )
+            alertPills.forEach { (mode, view) ->
+                styleSegmentPill(view, prefs.alertMode == mode, p)
+            }
+
             val switchTrack = ColorStateList(
                 arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
                 intArrayOf(p.accent, p.pillBg)
@@ -203,7 +215,7 @@ class ControlSheetDialog(
             listOf(
                 binding.switchZhCn,
                 binding.switchKeepAlive,
-                binding.switchTaskAlert,
+                binding.switchOverlayCapsule,
                 binding.switchDesktopMode,
                 binding.switchKeepScreenOn,
                 binding.switchFabAutoDock
@@ -213,7 +225,7 @@ class ControlSheetDialog(
                 sw.thumbTintList = switchThumb
             }
 
-            listOf(binding.div1, binding.div2, binding.div3, binding.div4, binding.div5).forEach {
+            listOf(binding.div1, binding.div2, binding.div3, binding.divOverlay, binding.div4, binding.div5).forEach {
                 it.setBackgroundColor(p.divider)
             }
 
@@ -238,7 +250,7 @@ class ControlSheetDialog(
         // 初始化开关状态
         binding.switchZhCn.isChecked = prefs.zhCnEnabled
         binding.switchKeepAlive.isChecked = prefs.keepAliveEnabled
-        binding.switchTaskAlert.isChecked = prefs.taskAlertEnabled
+        binding.switchOverlayCapsule.isChecked = prefs.overlayCapsuleEnabled
         binding.switchDesktopMode.isChecked = prefs.desktopMode
         binding.switchKeepScreenOn.isChecked = prefs.keepScreenOn
         binding.switchFabAutoDock.isChecked = prefs.fabAutoEdgeDock
@@ -294,6 +306,27 @@ class ControlSheetDialog(
         bindPressable(binding.pillFontStandard) { selectFont(AppThemeManager.FONT_STANDARD) }
         bindPressable(binding.pillFontComfortable) { selectFont(AppThemeManager.FONT_COMFORTABLE) }
 
+        fun selectAlertMode(mode: String) {
+            if (prefs.alertMode == mode) return
+            prefs.alertMode = mode
+            applyPaletteToSheet()
+            callbacks.onAlertModeChanged(mode)
+        }
+        bindPressable(binding.pillAlertOff) { selectAlertMode(AppPrefs.ALERT_MODE_OFF) }
+        bindPressable(binding.pillAlertApproval) { selectAlertMode(AppPrefs.ALERT_MODE_APPROVAL_ONLY) }
+        bindPressable(binding.pillAlertAll) { selectAlertMode(AppPrefs.ALERT_MODE_ALL) }
+
+        var ignoringOverlaySwitch = false
+        binding.switchOverlayCapsule.setOnCheckedChangeListener { buttonView, isChecked ->
+            if (ignoringOverlaySwitch) return@setOnCheckedChangeListener
+            val accepted = callbacks.onOverlayCapsuleToggled(isChecked)
+            if (!accepted && isChecked) {
+                ignoringOverlaySwitch = true
+                buttonView.isChecked = false
+                ignoringOverlaySwitch = false
+            }
+        }
+
         binding.switchZhCn.setOnCheckedChangeListener { _, isChecked ->
             prefs.zhCnEnabled = isChecked
             callbacks.onZhCnToggled(isChecked)
@@ -301,10 +334,6 @@ class ControlSheetDialog(
         binding.switchKeepAlive.setOnCheckedChangeListener { _, isChecked ->
             prefs.keepAliveEnabled = isChecked
             callbacks.onKeepAliveToggled(isChecked)
-        }
-        binding.switchTaskAlert.setOnCheckedChangeListener { _, isChecked ->
-            prefs.taskAlertEnabled = isChecked
-            callbacks.onTaskAlertToggled(isChecked)
         }
         binding.switchDesktopMode.setOnCheckedChangeListener { _, isChecked ->
             prefs.desktopMode = isChecked

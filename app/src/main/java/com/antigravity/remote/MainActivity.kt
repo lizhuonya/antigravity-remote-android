@@ -62,6 +62,7 @@ class MainActivity : AppCompatActivity() {
 
     private var pendingAudioGrantedAction: (() -> Unit)? = null
     private var pendingGeckoAudioCallback: GeckoSession.PermissionDelegate.Callback? = null
+    private var pendingOverlayEnable: Boolean = false
 
     // 贴边半隐悬浮球状态机
     private val fabHandler = Handler(Looper.getMainLooper())
@@ -258,14 +259,20 @@ class MainActivity : AppCompatActivity() {
                     context = applicationContext,
                     title = title,
                     body = body,
-                    dedupKey = "web_notif"
+                    dedupKey = "web_notif",
+                    kind = TaskAlertNotifier.EventKind.WEB
                 )
             }
         }
 
         translatorBridge = TranslatorBridge(applicationContext, prefs, prefs.zhCnEnabled) { event, pageTitle, body ->
-            val cleanTitle = when (event) {
-                "APPROVAL" -> "反重力 · 需要你的审批确认"
+            val kind = if (event.equals("APPROVAL", ignoreCase = true)) {
+                TaskAlertNotifier.EventKind.APPROVAL
+            } else {
+                TaskAlertNotifier.EventKind.COMPLETED
+            }
+            val cleanTitle = when (kind) {
+                TaskAlertNotifier.EventKind.APPROVAL -> "反重力 · 需要你的审批确认"
                 else -> "反重力 · 会话任务已完成"
             }
             val cleanBody = if (pageTitle.isNotBlank() && !pageTitle.equals("Antigravity", true)) {
@@ -277,8 +284,10 @@ class MainActivity : AppCompatActivity() {
                 context = applicationContext,
                 title = cleanTitle,
                 body = cleanBody,
-                dedupKey = "state_$event"
+                dedupKey = "state_$event",
+                kind = kind
             )
+            RemoteKeepAliveService.notifyTaskState(applicationContext, event, pageTitle, body)
         }
         setupGeckoSession(runtime)
 
@@ -314,6 +323,18 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         isAppInForeground = true
         TaskAlertNotifier.clearAll(this)
+        if (pendingOverlayEnable) {
+            pendingOverlayEnable = false
+            if (Settings.canDrawOverlays(this)) {
+                prefs.overlayCapsuleEnabled = true
+                ensureNotificationPermissionAndService()
+                Toast.makeText(this, "已开启 App 外悬浮状态胶囊（切后台任务中自动浮现）", Toast.LENGTH_SHORT).show()
+            } else {
+                prefs.overlayCapsuleEnabled = false
+                Toast.makeText(this, "未授予悬浮窗权限，已取消开启状态胶囊", Toast.LENGTH_SHORT).show()
+            }
+        }
+        RemoteKeepAliveService.setAppForeground(this, true)
         applyActiveTheme(pushToWeb = ::translatorBridge.isInitialized)
         if (::geckoSession.isInitialized) {
             if (!geckoSession.isOpen || sessionNeedsRecovery) {
@@ -339,7 +360,10 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         isAppInForeground = false
-        if (::geckoSession.isInitialized && (prefs.keepAliveEnabled || prefs.taskAlertEnabled)) {
+        if (!isChangingConfigurations) {
+            RemoteKeepAliveService.setAppForeground(this, false)
+        }
+        if (::geckoSession.isInitialized && (prefs.keepAliveEnabled || prefs.taskAlertEnabled || prefs.overlayCapsuleEnabled)) {
             geckoSession.setPriorityHint(GeckoSession.PRIORITY_HIGH)
             geckoSession.setActive(true)
         }
@@ -1157,16 +1181,62 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                override fun onTaskAlertToggled(enabled: Boolean) {
+                override fun onAlertModeChanged(mode: String) {
+                    when (mode) {
+                        AppPrefs.ALERT_MODE_APPROVAL_ONLY -> {
+                            ensureNotificationPermissionAndService()
+                            Toast.makeText(this@MainActivity, "已切换为「仅审批提醒」模式", Toast.LENGTH_SHORT).show()
+                        }
+                        AppPrefs.ALERT_MODE_ALL -> {
+                            ensureNotificationPermissionAndService()
+                            Toast.makeText(this@MainActivity, "已开启「完成+审批」声音提醒", Toast.LENGTH_SHORT).show()
+                        }
+                        else -> {
+                            Toast.makeText(this@MainActivity, "已关闭任务声音提醒", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    RemoteKeepAliveService.syncOverlayPreference(this@MainActivity, force = true)
+                }
+
+                override fun onOverlayCapsuleToggled(enabled: Boolean): Boolean {
                     if (enabled) {
+                        if (!Settings.canDrawOverlays(this@MainActivity)) {
+                            pendingOverlayEnable = true
+                            try {
+                                val intent = Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:$packageName")
+                                )
+                                startActivity(intent)
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "请授予「显示在其他应用上层」权限后自动开启",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } catch (_: Exception) {
+                                pendingOverlayEnable = false
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "请在系统设置中手动授予悬浮窗权限",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                            return false
+                        }
+                        prefs.overlayCapsuleEnabled = true
                         ensureNotificationPermissionAndService()
+                        RemoteKeepAliveService.syncOverlayPreference(this@MainActivity)
                         Toast.makeText(
                             this@MainActivity,
-                            "已开启后台完成/审批声音提醒",
+                            "已开启 App 外悬浮状态胶囊（切后台任务中自动浮现）",
                             Toast.LENGTH_SHORT
                         ).show()
+                        return true
                     } else {
-                        Toast.makeText(this@MainActivity, "已关闭会话完成声音提醒", Toast.LENGTH_SHORT).show()
+                        prefs.overlayCapsuleEnabled = false
+                        RemoteKeepAliveService.syncOverlayPreference(this@MainActivity, force = true)
+                        Toast.makeText(this@MainActivity, "已关闭 App 外悬浮状态胶囊", Toast.LENGTH_SHORT).show()
+                        return true
                     }
                 }
 
@@ -1344,6 +1414,7 @@ class MainActivity : AppCompatActivity() {
         if (pushToWeb && ::translatorBridge.isInitialized) {
             translatorBridge.pushCurrentTheme()
         }
+        RemoteKeepAliveService.syncOverlayPreference(this)
     }
 
     private fun applyScreenOnFlag(enabled: Boolean) {

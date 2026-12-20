@@ -22,14 +22,28 @@ import androidx.core.content.ContextCompat
 class RemoteKeepAliveService : Service() {
 
     private var taskWakeLock: PowerManager.WakeLock? = null
+    private lateinit var floatingOverlay: FloatingStatusOverlay
+
+    private var agentState: AgentUiState = AgentUiState.IDLE
+    private var workStartedAtMs: Long = 0L
+    private var currentSessionTitle: String = ""
+    private var stateDetail: String = ""
+    private var isAppForeground: Boolean = false
+    private var foregroundActive: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
+        isAppForeground = MainActivity.isAppInForeground
+        floatingOverlay = FloatingStatusOverlay(this)
         ensureChannel()
     }
 
     override fun onDestroy() {
         releaseTaskWakeLock()
+        if (::floatingOverlay.isInitialized) {
+            floatingOverlay.destroy()
+        }
+        foregroundActive = false
         super.onDestroy()
     }
 
@@ -62,41 +76,120 @@ class RemoteKeepAliveService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val prefs = AppPrefs(this)
+        val startedAsFgs = intent?.getBooleanExtra(EXTRA_AS_FGS, false) == true
+
         when (intent?.action) {
             ACTION_STOP -> {
                 releaseTaskWakeLock()
-                AppPrefs(this).keepAliveEnabled = false
+                agentState = AgentUiState.IDLE
+                if (::floatingOverlay.isInitialized) {
+                    floatingOverlay.destroy()
+                }
+                prefs.keepAliveEnabled = false
+                foregroundActive = false
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_SET_AGENT_WORKING -> {
                 val working = intent.getBooleanExtra(EXTRA_WORKING, false)
-                val statusText = if (working) {
+                val title = intent.getStringExtra(EXTRA_SESSION_TITLE).orEmpty().trim()
+                if (title.isNotEmpty() && !title.equals("Antigravity", ignoreCase = true)) {
+                    currentSessionTitle = title
+                }
+                if (working) {
+                    if (agentState != AgentUiState.WORKING) {
+                        workStartedAtMs = System.currentTimeMillis()
+                    }
+                    agentState = AgentUiState.WORKING
+                    stateDetail = ""
                     acquireTaskWakeLock()
-                    "智能体正在执行任务，完成后将响铃提醒"
                 } else {
                     releaseTaskWakeLock()
-                    getString(R.string.notification_text_default)
+                    if (agentState == AgentUiState.WORKING) {
+                        agentState = AgentUiState.IDLE
+                    }
                 }
-                startOrUpdateForeground(statusText)
+                syncStateToUi(prefs, startedAsFgs = startedAsFgs)
+            }
+            ACTION_NOTIFY_TASK_STATE -> {
+                val event = intent.getStringExtra(EXTRA_EVENT).orEmpty()
+                val title = intent.getStringExtra(EXTRA_SESSION_TITLE).orEmpty().trim()
+                val summary = intent.getStringExtra(EXTRA_STATUS_TEXT).orEmpty().trim()
+                if (title.isNotEmpty() && !title.equals("Antigravity", ignoreCase = true)) {
+                    currentSessionTitle = title
+                }
+                stateDetail = summary
+                releaseTaskWakeLock()
+                agentState = if (event.equals("APPROVAL", ignoreCase = true)) {
+                    AgentUiState.APPROVAL
+                } else {
+                    AgentUiState.COMPLETED
+                }
+                syncStateToUi(prefs, startedAsFgs = startedAsFgs)
+            }
+            ACTION_SET_APP_FOREGROUND -> {
+                val fg = intent.getBooleanExtra(EXTRA_FOREGROUND, false)
+                isAppForeground = fg
+                if (fg && (agentState == AgentUiState.COMPLETED || agentState == AgentUiState.APPROVAL)) {
+                    agentState = AgentUiState.IDLE
+                    stateDetail = ""
+                }
+                syncStateToUi(prefs, startedAsFgs = startedAsFgs)
+            }
+            ACTION_SYNC_OVERLAY -> {
+                if (::floatingOverlay.isInitialized) {
+                    floatingOverlay.refreshTheme()
+                }
+                syncStateToUi(prefs, startedAsFgs = startedAsFgs)
             }
             ACTION_UPDATE_STATUS -> {
-                val statusText = intent.getStringExtra(EXTRA_STATUS_TEXT)
-                    ?: getString(R.string.notification_text_default)
-                startOrUpdateForeground(statusText)
+                val statusText = intent.getStringExtra(EXTRA_STATUS_TEXT).orEmpty().trim()
+                if (statusText.isNotEmpty() && agentState == AgentUiState.IDLE) {
+                    stateDetail = statusText
+                }
+                syncStateToUi(prefs, startedAsFgs = startedAsFgs)
             }
             else -> {
-                val statusText = intent?.getStringExtra(EXTRA_STATUS_TEXT)
-                    ?: getString(R.string.notification_text_default)
-                startOrUpdateForeground(statusText)
+                val statusText = intent?.getStringExtra(EXTRA_STATUS_TEXT).orEmpty().trim()
+                if (statusText.isNotEmpty() && agentState == AgentUiState.IDLE) {
+                    stateDetail = statusText
+                }
+                syncStateToUi(prefs, startedAsFgs = startedAsFgs)
             }
         }
         return START_STICKY
     }
 
-    private fun startOrUpdateForeground(statusText: String) {
-        val notification = buildNotification(statusText)
+    private fun syncStateToUi(prefs: AppPrefs, startedAsFgs: Boolean) {
+        if (::floatingOverlay.isInitialized) {
+            floatingOverlay.update(
+                state = agentState,
+                startedAtMs = workStartedAtMs,
+                isAppForeground = isAppForeground,
+                enabled = prefs.overlayCapsuleEnabled
+            )
+        }
+
+        val shouldKeepNotification = prefs.keepAliveEnabled ||
+            ((prefs.taskAlertEnabled || prefs.overlayCapsuleEnabled) && agentState != AgentUiState.IDLE)
+
+        if (startedAsFgs || shouldKeepNotification) {
+            startOrUpdateForeground(prefs)
+        }
+
+        if (!shouldKeepNotification && foregroundActive) {
+            foregroundActive = false
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        }
+        if (!shouldKeepNotification && !prefs.overlayCapsuleEnabled) {
+            stopSelf()
+        }
+    }
+
+    private fun startOrUpdateForeground(prefs: AppPrefs) {
+        val notification = buildNotification(prefs)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 NOTIFICATION_ID,
@@ -106,9 +199,10 @@ class RemoteKeepAliveService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+        foregroundActive = true
     }
 
-    private fun buildNotification(statusText: String): Notification {
+    private fun buildNotification(prefs: AppPrefs): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             action = MainActivity.ACTION_OPEN_FROM_NOTIFICATION
@@ -141,10 +235,36 @@ class RemoteKeepAliveService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val modeHint = when (prefs.alertMode) {
+            AppPrefs.ALERT_MODE_APPROVAL_ONLY -> "仅审批提醒"
+            AppPrefs.ALERT_MODE_OFF -> "提醒已静音"
+            else -> "完成后响铃提醒"
+        }
+
+        val (titleText, bodyText) = when (agentState) {
+            AgentUiState.WORKING -> {
+                val shortTitle = if (currentSessionTitle.isNotBlank()) {
+                    "执行中 · ${currentSessionTitle.take(18)}"
+                } else {
+                    "反重力 · 智能体执行中"
+                }
+                shortTitle to "正在处理任务 · $modeHint"
+            }
+            AgentUiState.APPROVAL -> {
+                "反重力 · 等待你的审批" to stateDetail.ifBlank { "智能体等待你的确认，点击立即处理" }
+            }
+            AgentUiState.COMPLETED -> {
+                "反重力 · 任务已完成" to stateDetail.take(48).ifBlank { "当前会话任务已完成，点击查看" }
+            }
+            AgentUiState.IDLE -> {
+                getString(R.string.notification_title) to stateDetail.ifBlank { getString(R.string.notification_text_default) }
+            }
+        }
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(getString(R.string.notification_title))
-            .setContentText(statusText)
+            .setContentTitle(titleText)
+            .setContentText(bodyText)
             .setContentIntent(openPending)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -153,7 +273,18 @@ class RemoteKeepAliveService : Service() {
             .addAction(0, getString(R.string.action_open), openPending)
             .addAction(0, getString(R.string.action_refresh), refreshPending)
             .addAction(0, getString(R.string.action_stop), stopPending)
-            .build()
+
+        if (agentState == AgentUiState.WORKING && workStartedAtMs > 0L) {
+            builder.setWhen(workStartedAtMs)
+                .setShowWhen(true)
+                .setUsesChronometer(true)
+                .setProgress(0, 0, true)
+        } else {
+            builder.setUsesChronometer(false)
+                .setProgress(0, 0, false)
+        }
+
+        return builder.build()
     }
 
     private fun ensureChannel() {
@@ -179,18 +310,32 @@ class RemoteKeepAliveService : Service() {
         private const val ACTION_STOP = "com.antigravity.remote.action.STOP_SERVICE"
         private const val ACTION_UPDATE_STATUS = "com.antigravity.remote.action.UPDATE_STATUS"
         private const val ACTION_SET_AGENT_WORKING = "com.antigravity.remote.action.SET_AGENT_WORKING"
+        private const val ACTION_NOTIFY_TASK_STATE = "com.antigravity.remote.action.NOTIFY_TASK_STATE"
+        private const val ACTION_SET_APP_FOREGROUND = "com.antigravity.remote.action.SET_APP_FOREGROUND"
+        private const val ACTION_SYNC_OVERLAY = "com.antigravity.remote.action.SYNC_OVERLAY"
         private const val EXTRA_STATUS_TEXT = "extra_status_text"
         private const val EXTRA_WORKING = "extra_working"
+        private const val EXTRA_SESSION_TITLE = "extra_session_title"
+        private const val EXTRA_EVENT = "extra_event"
+        private const val EXTRA_FOREGROUND = "extra_foreground"
+        private const val EXTRA_AS_FGS = "extra_as_fgs"
 
         fun setAgentWorking(context: Context, working: Boolean) {
+            updateAgentWorking(context, working, "")
+        }
+
+        fun updateAgentWorking(context: Context, working: Boolean, sessionTitle: String = "") {
             val prefs = AppPrefs(context)
-            if (!prefs.keepAliveEnabled && !prefs.taskAlertEnabled) return
+            if (!prefs.keepAliveEnabled && !prefs.taskAlertEnabled && !prefs.overlayCapsuleEnabled) return
+            val useFgs = working
             val intent = Intent(context, RemoteKeepAliveService::class.java).apply {
                 action = ACTION_SET_AGENT_WORKING
                 putExtra(EXTRA_WORKING, working)
+                putExtra(EXTRA_SESSION_TITLE, sessionTitle)
+                putExtra(EXTRA_AS_FGS, useFgs)
             }
             try {
-                if (working) {
+                if (useFgs) {
                     ContextCompat.startForegroundService(context, intent)
                 } else {
                     context.startService(intent)
@@ -200,9 +345,58 @@ class RemoteKeepAliveService : Service() {
             }
         }
 
+        fun notifyTaskState(
+            context: Context,
+            event: String,
+            sessionTitle: String,
+            summary: String
+        ) {
+            val prefs = AppPrefs(context)
+            if (!prefs.keepAliveEnabled && !prefs.taskAlertEnabled && !prefs.overlayCapsuleEnabled) return
+            val intent = Intent(context, RemoteKeepAliveService::class.java).apply {
+                action = ACTION_NOTIFY_TASK_STATE
+                putExtra(EXTRA_EVENT, event)
+                putExtra(EXTRA_SESSION_TITLE, sessionTitle)
+                putExtra(EXTRA_STATUS_TEXT, summary)
+                putExtra(EXTRA_AS_FGS, false)
+            }
+            try {
+                context.startService(intent)
+            } catch (_: Exception) {
+            }
+        }
+
+        fun setAppForeground(context: Context, foreground: Boolean) {
+            val prefs = AppPrefs(context)
+            if (!prefs.keepAliveEnabled && !prefs.taskAlertEnabled && !prefs.overlayCapsuleEnabled) return
+            val intent = Intent(context, RemoteKeepAliveService::class.java).apply {
+                action = ACTION_SET_APP_FOREGROUND
+                putExtra(EXTRA_FOREGROUND, foreground)
+                putExtra(EXTRA_AS_FGS, false)
+            }
+            try {
+                context.startService(intent)
+            } catch (_: Exception) {
+            }
+        }
+
+        fun syncOverlayPreference(context: Context, force: Boolean = false) {
+            val prefs = AppPrefs(context)
+            if (!force && !prefs.keepAliveEnabled && !prefs.taskAlertEnabled && !prefs.overlayCapsuleEnabled) return
+            val intent = Intent(context, RemoteKeepAliveService::class.java).apply {
+                action = ACTION_SYNC_OVERLAY
+                putExtra(EXTRA_AS_FGS, false)
+            }
+            try {
+                context.startService(intent)
+            } catch (_: Exception) {
+            }
+        }
+
         fun start(context: Context, statusText: String? = null) {
             val intent = Intent(context, RemoteKeepAliveService::class.java).apply {
                 action = ACTION_UPDATE_STATUS
+                putExtra(EXTRA_AS_FGS, true)
                 if (!statusText.isNullOrBlank()) {
                     putExtra(EXTRA_STATUS_TEXT, statusText)
                 }
@@ -215,6 +409,7 @@ class RemoteKeepAliveService : Service() {
             val intent = Intent(context, RemoteKeepAliveService::class.java).apply {
                 action = ACTION_UPDATE_STATUS
                 putExtra(EXTRA_STATUS_TEXT, statusText)
+                putExtra(EXTRA_AS_FGS, false)
             }
             try {
                 context.startService(intent)
